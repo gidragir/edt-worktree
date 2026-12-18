@@ -71,14 +71,12 @@
             throw "Не удалось перепривязать проект '$($dir.Name)' ($locFile): $($_.Exception.Message)"
         }
         Write-Host "    перепривязан проект '$($dir.Name)' -> $newPath" -ForegroundColor DarkGray
+        # Каталог org.eclipse.egit.core проекта (привязка EGit) не удаляется: признак
+        # "проект под EGit" лежит в свойствах ресурсов, и без файла привязки EGit
+        # пишет в журнал NoSuchFileException при каждой отрисовке дерева. С файлом
+        # он один раз обнаруживает, что .git в worktree не каталог (linked worktree
+        # JGit 6.8 не умеет), и сам снимает привязку.
         $repaired += $dir.Name
-
-        # Привязка EGit (.gitdir относительно старого места) после переноса ведёт
-        # не туда: в worktree .git - файл, и EGit при старте удаляет её с ошибкой.
-        $egit = Join-Path $dir.FullName 'org.eclipse.egit.core'
-        if (-not $isTargetWs -and -not $isTargetWt -and (Test-Path -LiteralPath $egit)) {
-            Remove-Item -LiteralPath $egit -Recurse -Force
-        }
     }
 
     return $repaired

@@ -11,6 +11,10 @@ $script:EdtWtModuleRoot = $PSScriptRoot
 # Отметка сборки эталона в корне его рабочей области: ветка, коммит, время.
 # В рабочие области веток не копируется.
 $script:EdtWtReferenceStampName = '.edtwt-reference.json'
+# Даты файлов клона, из которых собран эталон; лежит там же, в ветки не копируется.
+$script:EdtWtSourceTimesName = '.edtwt-source-times.tsv'
+# Результат validate при прогреве; веткам не нужен.
+$script:EdtWtValidationReportName = 'warmup_validation.tsv'
 # Пользовательские настройки IDE: тема, шрифты, цвета, раскладка горячих клавиш,
 # настройки редактора BSL. Всё это Eclipse хранит per-workspace в .prefs-файлах,
 # поэтому каждая новая рабочая область стартует с настройками по умолчанию.

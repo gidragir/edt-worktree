@@ -110,7 +110,7 @@
     }
     $buildDir = "$($ctx.ReferenceWsDir).building"
     if ($projectNames.Count -gt 0) {
-        $batch.AddValidate($projectNames, (Join-Path $buildDir "warmup_validation.tsv")) | Out-Null
+        $batch.AddValidate($projectNames, (Join-Path $buildDir $script:EdtWtValidationReportName)) | Out-Null
         Write-Host "    Проверки:     build, validate: $($projectNames -join ', ')" -ForegroundColor Cyan
     } else {
         Write-Host "    Проверки:     build" -ForegroundColor Cyan
@@ -118,8 +118,9 @@
     if ($unchecked.Count -gt 0) {
         Write-Host "    [skip] validate: имя проекта не совпадает с каталогом, проверяется только сборкой: $($unchecked -join ', ')" -ForegroundColor Yellow
     }
-    # Проверки должны отработать по-настоящему, иначе индексы не прогреются.
-    $ctx.JvmArgs = ($ctx.JvmArgs -replace '\s*-D{1,2}isableProjectChecks(?:=\S+)?', '').Trim()
+    # Проверки и индекс полнотекстового поиска должны построиться по-настоящему:
+    # GUI запускается без этих флагов и иначе досчитывал бы их в каждой ветке.
+    $ctx.JvmArgs = ($ctx.JvmArgs -replace '\s*-D{1,2}isable(?:ProjectChecks|FTS)(?:=\S+)?', '').Trim()
 
     # 6. Найденные, но не рабочие расширения.
     $unused = @(Get-EdtWtUnusedExtensions -Context $ctx | ForEach-Object { Split-Path -Leaf $_ })
@@ -150,6 +151,7 @@
             projects = [string[]]$allNames
         }
         [System.IO.File]::WriteAllText((Join-Path $dir $script:EdtWtReferenceStampName), ($stamp | ConvertTo-Json), [System.Text.UTF8Encoding]::new($false))
+        if ($commit) { Save-EdtWtSourceTimes -RepoPath $ctx.RepoPath -Commit "$commit" -WorkspaceDir $dir }
     }
 
     Write-Host "✓ Эталон собран: $($ctx.ReferenceWsDir) [$($ctx.RefBranch) $("$commit".Substring(0, [Math]::Min(9, "$commit".Length)))]" -ForegroundColor Green

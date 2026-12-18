@@ -153,7 +153,7 @@ Describe 'Чтение и перезапись .location' {
         }
     }
 
-    It 'перепривязка проекта на другой каталог убирает устаревшую привязку EGit' {
+    It 'перепривязка проекта на другой каталог оставляет файл привязки EGit' {
         $base = Join-Path ([System.IO.Path]::GetTempPath()) ('loc_' + [guid]::NewGuid().ToString('N'))
         $tempWs = Join-Path $base 'ws'
         $tempWt = Join-Path $base 'wt'
@@ -169,7 +169,9 @@ Describe 'Чтение и перезапись .location' {
                 param($ws, $wt, $ref)
                 Repair-EdtWtWorkspaceLocations -WorkspaceDir $ws -WorktreePath $wt -ReferenceWsDir $ref
             } $tempWs $tempWt (Join-Path $base 'ref') 6>$null | Out-Null
-            Test-Path -LiteralPath $egit | Should -BeFalse
+            # Без файла EGit бросает NoSuchFileException на каждую отрисовку дерева;
+            # с файлом он один раз видит, что .git не каталог, и сам снимает привязку.
+            Test-Path -LiteralPath (Join-Path $egit 'GitProjectData.properties') | Should -BeTrue
         } finally {
             Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
         }
