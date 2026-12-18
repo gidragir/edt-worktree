@@ -11,6 +11,7 @@
             edt setup                       первичная настройка каталогов
             edt project list|add|ext|set|remove   проекты
             edt open [проект ветка]         открыть рабочую область
+            edt new [проект] <ветка>        создать worktree ветки (быстро, копией клона)
             edt warmup [проект]             подтянуть ref_branch и собрать эталон
             edt add <расширения>            подключить расширения
             edt remove [проект] [ветка]     удалить область и worktree
@@ -22,7 +23,7 @@
             edt self-update, edt uninstall  обновление и удаление модуля
 
     .PARAMETER Command
-        open, warmup, add, remove, status, update, vr, setup, project, config,
+        open, new, warmup, add, remove, status, update, vr, setup, project, config,
         doctor, self-update, uninstall, help.
 
     .PARAMETER Arguments
@@ -43,6 +44,12 @@
 
     .EXAMPLE
         edt open my-project TASK-123
+
+    .EXAMPLE
+        edt new my-project TASK-123
+
+        Создаёт worktree ветки feature/TASK-123 (копией файлов клона с датами) и
+        выводит его путь; рабочую область и IDE не трогает.
 
     .EXAMPLE
         edt project ext my-project +cfe_new -cfe_old
@@ -66,7 +73,7 @@
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Position = 0)]
-        [ValidateSet('open', 'warmup', 'add', 'remove', 'status', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')]
+        [ValidateSet('open', 'new', 'warmup', 'add', 'remove', 'status', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')]
         [string]$Command = 'help',
 
         [Parameter(ValueFromRemainingArguments = $true)]
@@ -123,6 +130,7 @@
 
     $allowed = @(switch ($Command) {
         'open' { @('-Refresh', '-NoGui', '-WhatIf', '-Yes') }
+        'new' { @('-Base', '-WhatIf', '-Yes') }
         'warmup' { @('-SkipGit', '-WhatIf', '-Yes') }
         'add' { @('-NoGui', '-WhatIf', '-Yes') }
         'remove' { @('-WhatIf', '-Yes') }
@@ -179,6 +187,18 @@
             Invoke-EdtWtInLocation -Path $target.Path -Action {
                 Invoke-EdtWorktreeOpen @params
             }
+        }
+
+        'new' {
+            $params = $common.Clone()
+
+            Confirm-EdtWtProjectKnown -Name $(if ($positional.Count -ge 2) { $positional[0] }) -Params $common
+            $target = Resolve-EdtWtTarget -Positional $positional -Command 'new'
+            $params['Project'] = $target.ProjectId
+            $params['Branch'] = $target.Branch
+            if ($parsed.Values.Base) { $params['Base'] = $parsed.Values.Base }
+
+            New-EdtWtWorktree @params
         }
 
         'warmup' {

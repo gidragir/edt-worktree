@@ -72,6 +72,30 @@ Describe 'Даты исходников эталона' {
         git -C $script:Wt status --porcelain | Should -BeNullOrEmpty
     }
 
+    It 'файлы с верной датой пропускаются, update-index не вызывается, если менять нечего' {
+        & $script:Stamp
+        & $script:Save
+        $first = & $script:m { param($c) Sync-EdtWtSourceTimes -Context $c } $script:Ctx 6>$null
+        $first | Should -BeGreaterThan 0
+
+        Mock -ModuleName EdtWorktree Invoke-EdtWtGit { & git -c core.quotepath=false @args }
+        $second = & $script:m { param($c) Sync-EdtWtSourceTimes -Context $c } $script:Ctx 6>$null
+        $second | Should -Be 0
+        Should -Invoke Invoke-EdtWtGit -ModuleName EdtWorktree -Exactly 0 -ParameterFilter { $args -contains 'update-index' }
+    }
+
+    It 'с одним файлом, у которого дата неверна: меняется он один, индекс обновляется' {
+        & $script:Stamp
+        & $script:Save
+        & $script:m { param($c) Sync-EdtWtSourceTimes -Context $c } $script:Ctx 6>$null | Out-Null
+        [System.IO.File]::SetLastWriteTimeUtc((Join-Path $script:Wt $script:Module), [datetime]::UtcNow)
+        Mock -ModuleName EdtWorktree Invoke-EdtWtGit { & git -c core.quotepath=false @args }
+        & $script:m { param($c) Sync-EdtWtSourceTimes -Context $c } $script:Ctx 6>$null | Should -Be 1
+        Should -Invoke Invoke-EdtWtGit -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $args -contains 'update-index' }
+        & $script:MTime $script:Wt $script:Module | Should -Be $script:Old
+        git -C $script:Wt status --porcelain | Should -BeNullOrEmpty
+    }
+
     It 'изменённые, новые и посторонние файлы не трогаются' {
         & $script:Stamp
         & $script:Save

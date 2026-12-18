@@ -107,6 +107,18 @@ edt config set edt.prefs_source $epf
 edt open $project $branch
 ```
 
+## Создать только worktree
+Быстро, копией файлов клона с датами; область и IDE не трогает, печатает путь
+```snippet-template
+edt new $project $branch
+```
+
+## Новая ветка от указанной
+Без `-Base` ветка создаётся от `<remote>/<ref_branch>`
+```snippet-template
+edt new $project $branch -Base origin/develop
+```
+
 ## Открыть текущую
 Из каталога worktree, проект и ветка не нужны
 ```snippet-template

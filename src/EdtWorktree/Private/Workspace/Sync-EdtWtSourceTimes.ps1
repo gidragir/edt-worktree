@@ -9,6 +9,10 @@
       обжитой области уже запомнил нынешние даты, их смена вызвала бы такую же
       полную сверку. Возвращает число выровненных файлов. Сбой не мешает открыть
       область, она лишь загрузится медленнее.
+
+      Файл с уже верной датой пропускается; git update-index вызывается, только
+      если изменена хотя бы одна дата (у worktree, созданного `edt new`, даты уже
+      верны, и обновлять индекс незачем).
     #>
     [OutputType([int])]
     param([Parameter(Mandatory)]$Context)
@@ -44,6 +48,7 @@
         $path = "$($Context.WorktreePath)\$($pair.Key)"
         if (-not [System.IO.File]::Exists($path)) { continue }
         try {
+            if ([System.IO.File]::GetLastWriteTimeUtc($path).Ticks -eq $pair.Value) { continue }
             [System.IO.File]::SetLastWriteTimeUtc($path, [datetime]::new($pair.Value, [System.DateTimeKind]::Utc))
             $aligned++
         } catch {
@@ -51,7 +56,9 @@
         }
     }
     # git помнит прежние даты: без обновления индекса первый git status перечитал бы все файлы.
-    Invoke-EdtWtGit -C $Context.WorktreePath update-index -q --refresh 2>$null | Out-Null
+    if ($aligned -gt 0) {
+        Invoke-EdtWtGit -C $Context.WorktreePath update-index -q --refresh 2>$null | Out-Null
+    }
 
     Write-Host "    ✓ Даты файлов выровнены по эталону: $aligned, отличаются от эталона: $($changed.Count)." -ForegroundColor Green
     if ($failed -gt 0) {

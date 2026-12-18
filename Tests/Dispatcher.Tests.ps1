@@ -327,7 +327,7 @@ Describe 'Автодополнение edt' {
     It 'подкоманды' {
         # PowerShell сортирует подсказки ValidateSet по алфавиту.
         $r = & $script:Complete 'edt '
-        $r | Sort-Object | Should -Be @('open', 'warmup', 'add', 'remove', 'status', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help' | Sort-Object)
+        $r | Sort-Object | Should -Be @('open', 'new', 'warmup', 'add', 'remove', 'status', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help' | Sort-Object)
     }
 
     It 'project -> list add ext set remove' {

@@ -4,13 +4,15 @@
       Возвращает Path (где выполнять; $null - текущий каталог), ProjectId,
       Branch (полное имя ветки, для remove) и Extensions (для add).
       open <проект> <ветка> создаёт недостающий worktree (под -WhatIf - нет).
+      new [проект] <ветка> только определяет проект (без проекта - по текущему
+      каталогу) и полное имя ветки; worktree создаёт вызывающий.
     #>
     [CmdletBinding()]
     [OutputType([PSCustomObject])]
     param(
         [Parameter()][AllowEmptyCollection()][string[]]$Positional,
 
-        [Parameter(Mandatory)][ValidateSet('open', 'warmup', 'add', 'remove')]
+        [Parameter(Mandatory)][ValidateSet('open', 'new', 'warmup', 'add', 'remove')]
         [string]$Command
     )
 
@@ -59,6 +61,26 @@
             } elseif ($items.Count -eq 1) {
                 $result.Branch = Resolve-EdtWtBranchName -Name $items[0] -Prefix $prefix
             }
+        }
+
+        'new' {
+            if ($items.Count -eq 0 -or $items.Count -gt 2) {
+                throw 'Использование: edt new [проект] <ветка> [-Base <ссылка>]. Пример: edt new my-project TASK-123'
+            }
+            if ($items.Count -eq 2) {
+                $project = $items[0]
+                $name = $items[1]
+            } else {
+                $name = $items[0]
+                $resolved = Resolve-EdtWtProjectFromPath -Path (Get-Location).Path -Config $cfg
+                if (-not $resolved) {
+                    throw "Проект не определён: текущий каталог не клон и не worktree проекта из repos_root. Укажите проект: edt new my-project $name"
+                }
+                $project = $resolved.Name
+            }
+            Get-EdtWtProjectDef -Config $cfg -Name $project | Out-Null
+            $result.ProjectId = $project
+            $result.Branch = Resolve-EdtWtBranchName -Name $name -Prefix $prefix
         }
 
         'open' {

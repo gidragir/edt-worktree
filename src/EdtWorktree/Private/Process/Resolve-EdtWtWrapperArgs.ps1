@@ -18,7 +18,7 @@
     }
     $values = @{
         Extensions = $null; RefBranch = $null; CfProject = $null
-        ReposRoot = $null; WorktreesRoot = $null; WorkspacesRoot = $null
+        ReposRoot = $null; WorktreesRoot = $null; WorkspacesRoot = $null; Base = $null
     }
     $positional = @()
     $used = [System.Collections.Generic.List[string]]::new()
@@ -41,6 +41,7 @@
         '^--?repos-?root$'               = 'ReposRoot'
         '^--?worktrees-?root$'           = 'WorktreesRoot'
         '^--?workspaces-?root$'          = 'WorkspacesRoot'
+        '^--?base$'                      = 'Base'
     }
 
     $list = @($Items | Where-Object { $_ })

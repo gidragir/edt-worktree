@@ -17,7 +17,7 @@ function Register-EdtWtCompleters {
         $projects = @(@($cfg.projects.PSObject.Properties).ForEach('Name'))
 
         # Ключи со значением: само значение позиционным не считается.
-        $valueKeys = @('extensions', 'refbranch', 'cfproject', 'reposroot', 'worktreesroot', 'workspacesroot')
+        $valueKeys = @('extensions', 'refbranch', 'cfproject', 'reposroot', 'worktreesroot', 'workspacesroot', 'base')
         $commonFlag = '^--?(what-?if|dry-?run|yes)$'
 
         $positional = @()
@@ -86,13 +86,13 @@ function Register-EdtWtCompleters {
         $candidates = @()
 
         if ($positional.Count -eq 0) {
-            $candidates = @('open', 'warmup', 'add', 'remove', 'status', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')
+            $candidates = @('open', 'new', 'warmup', 'add', 'remove', 'status', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')
         } else {
             switch ($subcommand) {
-                { $_ -in @('open', 'remove') } {
+                { $_ -in @('open', 'new', 'remove') } {
                     if ($rest.Count -eq 0) { $candidates = $projects }
                     elseif ($rest.Count -eq 1 -and ($projects -contains $rest[0])) {
-                        $candidates = & $branches $rest[0] ($subcommand -eq 'open')
+                        $candidates = & $branches $rest[0] ($subcommand -ne 'remove')
                     }
                 }
                 { $_ -in @('warmup', 'status') } {

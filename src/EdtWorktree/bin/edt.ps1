@@ -54,7 +54,7 @@ try {
     exit $EXIT_USAGE
 }
 
-$known = @('open', 'warmup', 'add', 'remove', 'status', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')
+$known = @('open', 'new', 'warmup', 'add', 'remove', 'status', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')
 if ($known -notcontains $Command.ToLower()) {
     Write-Host "Неизвестная подкоманда '$Command'. Доступны: $($known -join ', ')." -ForegroundColor Red
     exit $EXIT_USAGE

@@ -30,6 +30,14 @@ edt <подкоманда> [аргументы] [ключи]
          префикс git.branch_prefix (feature/), недостающий worktree создаётся.
          Ключи: -Refresh, -NoGui, -WhatIf, -Yes
 
+  new    [проект] <ветка>               Создать git worktree ветки и вывести его путь; рабочую
+         область и IDE не трогает. Файлы копируются из клона вместе с датами (edt open
+         не выравнивает их заново), затем дописываются отличия ветки; если клон не
+         подходит (assume-unchanged, skip-worktree, подмодули, fsmonitor) - обычная
+         выгрузка. Без проекта - проект текущего каталога. Ветка без слеша получает
+         префикс git.branch_prefix. Ключи: -Base <ссылка> (от чего создать новую ветку,
+         по умолчанию <remote>/<ref_branch>), -WhatIf
+
   warmup [проект]                       Подтянуть ref_branch клона, собрать эталон (build,
          validate) рядом с прежним и заменить его только полностью собранным.
          Занятый эталон не трогается. Ключи: -SkipGit (без fetch), -WhatIf, -Yes
@@ -79,6 +87,7 @@ edt <подкоманда> [аргументы] [ключи]
   edt project ext my-project +cfe_ad -cfe_old
   edt open my-project TASK-123
   edt open -NoGui                       открыть текущий worktree без IDE
+  edt new my-project TASK-123           только worktree, без области и IDE
   edt warmup my-project
   edt add cfe_esf
   edt remove TASK-123 -WhatIf
