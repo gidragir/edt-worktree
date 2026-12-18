@@ -44,6 +44,8 @@
         $name = 'p' + [guid]::NewGuid().ToString('N').Substring(0, 8)
         $r = New-EdtWtTestRepo -Root $script:Repos -Name $name -Branch 'develop' -WithRemote
         $repo = $r.RepoPath
+        # Модуль зовёт git с настройками машины: autocrlf=true (как в CI) дал бы CRLF при выгрузке.
+        & $script:Git -C $repo config core.autocrlf false | Out-Null
         & $script:Put $repo '.gitignore' "*.log`nКэш игнор/`nbuild out/`n"
         foreach ($rel in $script:Tracked | Where-Object { $_ -ne '.gitignore' -and $_ -ne 'README.md' }) {
             & $script:Put $repo $rel "содержимое $rel"
