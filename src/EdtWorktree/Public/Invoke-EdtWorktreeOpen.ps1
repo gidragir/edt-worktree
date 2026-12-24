@@ -30,7 +30,17 @@
         иначе берёт свободный из mcp.port_range. Если явный порт записан и в
         другой рабочей области, выводится предупреждение. Если порт нужно
         сменить, а область открыта в IDE, - ошибка. С -WhatIf порт только
-        показывается.
+        показывается. Явный порт, который уже слушает другой процесс, - ошибка.
+
+    .PARAMETER Wait
+        Вернуться, когда MCP отвечает и все проекты ready. Порт - заданный у
+        области, без него 8765. Если область уже открыта в IDE, выполняется
+        только ожидание. Ошибка, если порт слушает другой процесс, IDE
+        закрылась или вышел -Timeout; IDE при этом не закрывается. С -WhatIf не
+        ждёт, с -NoGui несовместим.
+
+    .PARAMETER Timeout
+        Предел ожидания для -Wait в секундах, по умолчанию 600.
 
     .EXAMPLE
         Invoke-EdtWorktreeOpen
@@ -40,6 +50,9 @@
 
     .EXAMPLE
         Invoke-EdtWorktreeOpen -McpPort auto
+
+    .EXAMPLE
+        Invoke-EdtWorktreeOpen -McpPort auto -Wait -Timeout 900
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
     param(
@@ -47,8 +60,15 @@
 
         [switch]$Refresh,
 
-        [string]$McpPort
+        [string]$McpPort,
+
+        [switch]$Wait,
+
+        [ValidateRange(1, 86400)]
+        [int]$Timeout = 600
     )
+
+    if ($NoGui -and $Wait) { throw 'Ключи -NoGui и -Wait несовместимы.' }
 
     $portRequested = $PSBoundParameters.ContainsKey('McpPort')
     $portAuto = $McpPort -eq 'auto'
@@ -72,6 +92,39 @@
             @(Get-EdtWtMcpPortHolder -WorkspacesRoot $workspacesRoot -Port $previousPort -ExcludeWorkspace $ctx.WorkspaceDir).Count -gt 0
         }
         if ($portChanges) { Assert-EdtWtMcpPortWritable -WorkspaceDir $ctx.WorkspaceDir }
+    }
+
+    # Явный порт, который уже слушает не эта область, - ошибка до любых изменений.
+    if ($portRequested -and -not $portAuto) {
+        $owner = Get-EdtWtPortOwner -Port $explicitPort -WorkspaceDir $ctx.WorkspaceDir
+        if ($owner.Listening -and -not $owner.IsOwner) {
+            # Имя области - из -data слушающего процесса; у постороннего процесса его нет.
+            $data = Get-EdtWtDataArgument -CommandLine $owner.CommandLine
+            $where = if ($data) {
+                $holder = @(Get-EdtWtWorkspaceDirs -WorkspacesRoot $workspacesRoot |
+                        Where-Object { Test-EdtWtSamePath $_.FullName $data } |
+                        ForEach-Object { "$($_.Parent.Name)\$($_.Name)" })
+                ", рабочая область $(if ($holder) { $holder[0] } else { $data })"
+            }
+            throw "Порт MCP $explicitPort занят другим процессом (PID $($owner.ProcessId)$where)."
+        }
+    }
+
+    # Порт, на котором ждать: записанный в области, иначе умолчание плагина EDT-MCP.
+    $waitReady = {
+        $port = Get-EdtWtMcpPort -WorkspaceDir $ctx.WorkspaceDir
+        if ($null -eq $port) { $port = 8765 }
+        Write-Host "==> Ожидание готовности MCP на порту $port (до $Timeout с)..." -ForegroundColor Cyan
+        $null = Wait-EdtWtMcpReady -WorkspaceDir $ctx.WorkspaceDir -Port $port -TimeoutSec $Timeout
+        Write-Host "✓ MCP готов: http://localhost:$port/mcp" -ForegroundColor Green
+    }
+
+    # Открытую область с -Wait не синхронизируют: клонирование, перепривязка и импорт
+    # под работающей IDE невозможны. -Refresh сам закрывает IDE, поэтому идёт обычным путём.
+    if ($Wait -and -not $Refresh -and @(Get-EdtWtWorkspaceProcesses -WorkspaceDir $ctx.WorkspaceDir).Count -gt 0) {
+        Write-Host "==> Рабочая область уже открыта в EDT: $($ctx.WorkspaceDir)" -ForegroundColor Green
+        if (-not $WhatIfPreference) { & $waitReady }
+        return
     }
 
     Write-Host "==> Открытие рабочей области EDT" -ForegroundColor Green
@@ -171,4 +224,6 @@
     }
 
     Start-EdtWtGui -Context $ctx
+
+    if ($Wait -and -not $WhatIfPreference) { & $waitReady }
 }

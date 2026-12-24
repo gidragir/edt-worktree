@@ -22,17 +22,24 @@
     $client = $null
     $session = @{ Id = $null }   # заполняется ответом сервера внутри $invoke
 
-    # Один JSON-RPC запрос; возвращает result ответа (простой JSON или SSE).
-    $invoke = {
-        param([int]$Id, [string]$Method, [hashtable]$Params)
+    # POST одного JSON-RPC сообщения в текущей сессии.
+    $send = {
+        param([hashtable]$Message)
 
         $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Post, $url)
         $null = $request.Headers.TryAddWithoutValidation('Accept', 'application/json, text/event-stream')
         if ($session.Id) { $null = $request.Headers.TryAddWithoutValidation('Mcp-Session-Id', $session.Id) }
-        $json = @{ jsonrpc = '2.0'; id = $Id; method = $Method; params = $Params } | ConvertTo-Json -Depth 5 -Compress
+        $json = $Message | ConvertTo-Json -Depth 5 -Compress
         $request.Content = [System.Net.Http.StringContent]::new($json, [Text.Encoding]::UTF8, 'application/json')
 
-        $response = $client.SendAsync($request).GetAwaiter().GetResult()
+        $client.SendAsync($request).GetAwaiter().GetResult()
+    }
+
+    # Запрос; возвращает result ответа (простой JSON или SSE).
+    $invoke = {
+        param([int]$Id, [string]$Method, [hashtable]$Params)
+
+        $response = & $send @{ jsonrpc = '2.0'; id = $Id; method = $Method; params = $Params }
         if (-not $response.IsSuccessStatusCode) { throw "HTTP $([int]$response.StatusCode) на $Method" }
         $header = $null
         if ($response.Headers.TryGetValues('Mcp-Session-Id', [ref]$header)) {
@@ -65,6 +72,12 @@
             protocolVersion = '2024-11-05'
             capabilities    = @{}
             clientInfo      = @{ name = 'EdtWorktree'; version = '1.0' }
+        }
+        # По протоколу MCP клиент подтверждает инициализацию; ответ не нужен.
+        try {
+            $null = & $send @{ jsonrpc = '2.0'; method = 'notifications/initialized' }
+        } catch {
+            Write-Verbose "notifications/initialized не отправлено: $($_.Exception.Message)"
         }
         $result = & $invoke 2 'tools/call' @{ name = 'list_projects'; arguments = @{ format = 'json' } }
 

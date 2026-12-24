@@ -10,8 +10,7 @@
         [string]$ExcludeWorkspace = ''
     )
 
-    Get-ChildItem -LiteralPath $WorkspacesRoot -Directory -ErrorAction SilentlyContinue |
-        Get-ChildItem -Directory -ErrorAction SilentlyContinue |
+    Get-EdtWtWorkspaceDirs -WorkspacesRoot $WorkspacesRoot |
         Where-Object { -not (Test-EdtWtSamePath $_.FullName $ExcludeWorkspace) -and (Get-EdtWtMcpPort -WorkspaceDir $_.FullName) -eq $Port } |
         ForEach-Object { "$($_.Parent.Name)\$($_.Name)" }
 }

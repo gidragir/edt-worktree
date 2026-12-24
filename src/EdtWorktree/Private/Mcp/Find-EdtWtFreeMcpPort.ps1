@@ -31,18 +31,14 @@
     }
 
     $used = [System.Collections.Generic.HashSet[int]]::new()
-    if (Test-Path -LiteralPath $WorkspacesRoot -PathType Container) {
-        foreach ($projDir in Get-ChildItem -LiteralPath $WorkspacesRoot -Directory -ErrorAction SilentlyContinue) {
-            foreach ($wsDir in Get-ChildItem -LiteralPath $projDir.FullName -Directory -ErrorAction SilentlyContinue) {
-                $wsFull = [System.IO.Path]::GetFullPath($wsDir.FullName).TrimEnd('\', '/')
-                if ($excludeFull -and [string]::Equals($wsFull, $excludeFull, [StringComparison]::OrdinalIgnoreCase)) {
-                    continue
-                }
-                $assigned = Get-EdtWtMcpPort -WorkspaceDir $wsDir.FullName
-                if ($null -ne $assigned) {
-                    [void]$used.Add([int]$assigned)
-                }
-            }
+    foreach ($wsDir in Get-EdtWtWorkspaceDirs -WorkspacesRoot $WorkspacesRoot) {
+        $wsFull = [System.IO.Path]::GetFullPath($wsDir.FullName).TrimEnd('\', '/')
+        if ($excludeFull -and [string]::Equals($wsFull, $excludeFull, [StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
+        $assigned = Get-EdtWtMcpPort -WorkspaceDir $wsDir.FullName
+        if ($null -ne $assigned) {
+            [void]$used.Add([int]$assigned)
         }
     }
 

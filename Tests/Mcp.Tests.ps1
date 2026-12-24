@@ -277,6 +277,8 @@ Describe 'Invoke-EdtWorktreeOpen -McpPort' {
 
         Mock -ModuleName EdtWorktree Get-EdtWtContext { $script:OpenCtx }
         Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses { }
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner { [pscustomobject]@{ Listening = $false; ProcessId = $null; ProcessName = ''; CommandLine = ''; IsOwner = $false } }
+        Mock -ModuleName EdtWorktree Wait-EdtWtMcpReady { $script:PortAtWait = $Port }
         Mock -ModuleName EdtWorktree Initialize-EdtWtWorkspace {
             if ($Refresh) {
                 Remove-Item -LiteralPath $script:Ws -Recurse -Force
@@ -495,6 +497,89 @@ Describe 'Invoke-EdtWorktreeOpen -McpPort' {
         @($warn2).Count | Should -Be 0
     }
 
+    It '-NoGui -Wait - ошибка до любых действий' {
+        { Invoke-EdtWorktreeOpen -NoGui -Wait 6>$null } | Should -Throw '*-NoGui*-Wait*'
+        Should -Invoke Get-EdtWtContext -ModuleName EdtWorktree -Exactly 0
+    }
+
+    It '-Timeout вне 1..86400 отклоняется' {
+        { Invoke-EdtWorktreeOpen -Wait -Timeout 0 6>$null } | Should -Throw
+        Should -Invoke Initialize-EdtWtWorkspace -ModuleName EdtWorktree -Exactly 0
+    }
+
+    It 'явный порт слушает чужой процесс - ошибка с PID и областью до изменений (-Wait: <UseWait>)' -TestCases @(
+        @{ UseWait = $true }
+        @{ UseWait = $false }
+    ) {
+        param($UseWait)
+        Write-TestPort $script:Ws 32940
+        $script:OtherIde = Join-Path $script:WsRoot 'other\feature-b'
+        Write-TestPort $script:OtherIde 32950
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner {
+            [pscustomobject]@{ Listening = $true; ProcessId = 5151; ProcessName = '1cedt.exe'; CommandLine = "1cedt.exe -data `"$script:OtherIde`""; IsOwner = $false }
+        }
+        $openArgs = @{ McpPort = '32950'; Wait = $UseWait }
+        { Invoke-EdtWorktreeOpen @openArgs 6>$null } | Should -Throw '*32950*5151*other\feature-b*'
+        Get-TestPort $script:Ws | Should -Be 32940
+        Should -Invoke Initialize-EdtWtWorkspace -ModuleName EdtWorktree -Exactly 0
+        Should -Invoke Start-EdtWtGui -ModuleName EdtWorktree -Exactly 0
+    }
+
+    It 'явный порт слушает посторонний процесс - ошибка с PID' {
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner {
+            [pscustomobject]@{ Listening = $true; ProcessId = 5151; ProcessName = 'node.exe'; CommandLine = 'node.exe server.js'; IsOwner = $false }
+        }
+        { Invoke-EdtWorktreeOpen -McpPort 32950 6>$null } | Should -Throw '*32950*5151*'
+        Should -Invoke Initialize-EdtWtWorkspace -ModuleName EdtWorktree -Exactly 0
+    }
+
+    It '-Wait после запуска ждёт на записанном порту с заданным пределом' {
+        Invoke-EdtWorktreeOpen -McpPort 32950 -Wait -Timeout 42 6>$null
+        Should -Invoke Start-EdtWtGui -ModuleName EdtWorktree -Exactly 1
+        Should -Invoke Wait-EdtWtMcpReady -ModuleName EdtWorktree -Exactly 1 -ParameterFilter {
+            $Port -eq 32950 -and $TimeoutSec -eq 42 -and $WorkspaceDir -eq $script:Ws
+        }
+    }
+
+    It '-Wait без порта ждёт на 8765 с пределом 600 и ничего не пишет' {
+        Invoke-EdtWorktreeOpen -Wait 6>$null
+        Should -Invoke Wait-EdtWtMcpReady -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $Port -eq 8765 -and $TimeoutSec -eq 600 }
+        Test-Path -LiteralPath (Get-TestPrefsPath $script:Ws) | Should -BeFalse
+    }
+
+    It '-Wait при открытой IDE только ждёт (<Name>)' -TestCases @(
+        @{ Name = 'без -McpPort'; OpenArgs = @{} }
+        @{ Name = 'тот же порт'; OpenArgs = @{ McpPort = '32950' } }
+        @{ Name = 'auto'; OpenArgs = @{ McpPort = 'auto' } }
+    ) {
+        Write-TestPort $script:Ws 32950
+        Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses { [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = 4242 } }
+        Invoke-EdtWorktreeOpen -Wait @OpenArgs 6>$null
+        Should -Invoke Wait-EdtWtMcpReady -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $Port -eq 32950 }
+        foreach ($step in 'Initialize-EdtWtWorkspace', 'Repair-EdtWtWorkspaceLocations', 'Get-EdtWtImportTargets', 'Copy-EdtWtPreferences', 'Start-EdtWtGui') {
+            Should -Invoke $step -ModuleName EdtWorktree -Exactly 0
+        }
+    }
+
+    It '-Wait при открытой IDE и другом порте - ошибка без ожидания' {
+        Write-TestPort $script:Ws 32940
+        Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses { [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = 4242 } }
+        { Invoke-EdtWorktreeOpen -McpPort 32950 -Wait 6>$null } | Should -Throw '*4242*'
+        Should -Invoke Wait-EdtWtMcpReady -ModuleName EdtWorktree -Exactly 0
+    }
+
+    It '-Wait -WhatIf ничего не ждёт (IDE открыта: <Running>)' -TestCases @(
+        @{ Running = $true }
+        @{ Running = $false }
+    ) {
+        param($Running)
+        if ($Running) {
+            Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses { [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = 4242 } }
+        }
+        Invoke-EdtWorktreeOpen -Wait -WhatIf 6>$null
+        Should -Invoke Wait-EdtWtMcpReady -ModuleName EdtWorktree -Exactly 0
+    }
+
     It 'переживает заброшенный мьютекс и освобождает его после себя' {
         $tryLock = {
             param([bool]$Release)
@@ -554,6 +639,7 @@ Describe 'Invoke-EdtWorktreeOpen -McpPort -WhatIf без рабочей обла
         param($McpPort, $Expected)
         Mock -ModuleName EdtWorktree Get-EdtWtContext { $script:OpenCtx }
         Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses { }
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner { [pscustomobject]@{ Listening = $false; IsOwner = $false } }
         Mock -ModuleName EdtWorktree Repair-EdtWtWorkspaceLocations { }
         Mock -ModuleName EdtWorktree Copy-EdtWtPreferences { }
         Mock -ModuleName EdtWorktree Start-EdtWtGui { }
@@ -662,6 +748,8 @@ Describe 'Test-EdtWtMcpEndpoint' {
                         $res = $c.Response
                         if ($opt.Status) {
                             $res.StatusCode = $opt.Status
+                        } elseif ($rpc.method -like 'notifications/*') {
+                            $res.StatusCode = if ($opt.NotifyStatus) { $opt.NotifyStatus } else { 202 }
                         } elseif ($c.Request.HttpMethod -eq 'POST') {
                             $result = '{}'
                             if ($rpc.method -eq 'initialize') {
@@ -717,21 +805,27 @@ Describe 'Test-EdtWtMcpEndpoint' {
         $r.Projects.State | Should -Be @('ready', 'ready')
 
         $log = @($script:Server.Log)
-        $log.Verb | Should -Be @('POST', 'POST', 'DELETE')
-        $log.Path | Should -Be @('/mcp', '/mcp', '/mcp')
-        $log.Method[0..1] | Should -Be @('initialize', 'tools/call')
-        $log[1].Tool | Should -Be 'list_projects'
-        $log[1].Arguments.format | Should -Be 'json'
+        $log.Verb | Should -Be @('POST', 'POST', 'POST', 'DELETE')
+        $log.Path | Should -Be @('/mcp', '/mcp', '/mcp', '/mcp')
+        $log.Method[0..2] | Should -Be @('initialize', 'notifications/initialized', 'tools/call')
+        $log[2].Tool | Should -Be 'list_projects'
+        $log[2].Arguments.format | Should -Be 'json'
         $log[0].Session | Should -BeNullOrEmpty
         $log[1].Session | Should -Be 'test-sess'
         $log[2].Session | Should -Be 'test-sess'
+        $log[3].Session | Should -Be 'test-sess'
         @($log.Origin | Where-Object { $_ }) | Should -BeNullOrEmpty
     }
 
     It 'обычный JSON без сессии: ready, DELETE не отправляется' {
         $script:Server = Enter-FakeMcp @{ CallResult = Get-CallResult @(@{ name = 'Conf'; state = 'ready' }) }
         (Invoke-Probe $script:Server.Port).State | Should -Be 'ready'
-        @($script:Server.Log).Verb | Should -Be @('POST', 'POST')
+        @($script:Server.Log).Verb | Should -Be @('POST', 'POST', 'POST')
+    }
+
+    It 'отказ на notifications/initialized не мешает опросу' {
+        $script:Server = Enter-FakeMcp @{ NotifyStatus = 400; CallResult = Get-CallResult @(@{ name = 'Conf'; state = 'ready' }) }
+        (Invoke-Probe $script:Server.Port).State | Should -Be 'ready'
     }
 
     It 'проект в состоянии <Value> -> loading' -TestCases @(
@@ -813,5 +907,94 @@ Describe 'Test-EdtWtMcpEndpoint' {
         } finally {
             $silent.Stop()
         }
+    }
+}
+
+Describe 'Wait-EdtWtMcpReady' {
+    BeforeAll {
+        $script:WaitWs = Join-Path $TestDrive 'ws-wait'
+        function Get-TestOwner([bool]$Listening, [bool]$IsOwner, $ProcessId) {
+            [pscustomobject]@{ Listening = $Listening; IsOwner = $IsOwner; ProcessId = $ProcessId }
+        }
+        function Invoke-Wait([int]$TimeoutSec = 30, [int]$PollIntervalSec = 3) {
+            & $script:Mod {
+                param($w, $t, $i)
+                Wait-EdtWtMcpReady -WorkspaceDir $w -Port 18765 -TimeoutSec $t -PollIntervalSec $i
+            } $script:WaitWs $TimeoutSec $PollIntervalSec
+        }
+    }
+
+    BeforeEach {
+        Mock -ModuleName EdtWorktree Start-Sleep { }
+        Mock -ModuleName EdtWorktree Stop-Process { }
+        Mock -ModuleName EdtWorktree Stop-EdtWtProcesses { }
+        Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses { [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = 4242 } }
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner { Get-TestOwner $true $true 4242 }
+        Mock -ModuleName EdtWorktree Test-EdtWtMcpEndpoint { [pscustomobject]@{ State = 'ready' } }
+    }
+
+    It 'loading -> ready: возвращает последний результат опроса' {
+        $script:Probes = 0
+        Mock -ModuleName EdtWorktree Test-EdtWtMcpEndpoint {
+            $script:Probes++
+            [pscustomobject]@{ State = if ($script:Probes -lt 3) { 'loading' } else { 'ready' } }
+        }
+        (Invoke-Wait).State | Should -Be 'ready'
+        Should -Invoke Test-EdtWtMcpEndpoint -ModuleName EdtWorktree -Exactly 3
+        Should -Invoke Start-Sleep -ModuleName EdtWorktree -Exactly 2
+    }
+
+    It 'ждёт, пока порт не начнут слушать, при живой IDE' {
+        $script:Looks = 0
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner {
+            $script:Looks++
+            if ($script:Looks -lt 2) { Get-TestOwner $false $false $null } else { Get-TestOwner $true $true 4242 }
+        }
+        (Invoke-Wait).State | Should -Be 'ready'
+        Should -Invoke Test-EdtWtMcpEndpoint -ModuleName EdtWorktree -Exactly 1
+    }
+
+    It 'чужой процесс на порту - сразу ошибка с PID, ложной готовности нет' {
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner { Get-TestOwner $true $false 5151 }
+        { Invoke-Wait } | Should -Throw '*18765*5151*'
+        Should -Invoke Test-EdtWtMcpEndpoint -ModuleName EdtWorktree -Exactly 0
+        Should -Invoke Start-Sleep -ModuleName EdtWorktree -Exactly 0
+    }
+
+    It 'IDE закрылась - ошибка раньше срока' {
+        Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses { }
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner { Get-TestOwner $false $false $null }
+        { Invoke-Wait } | Should -Throw '*IDE закрылась*starting*'
+    }
+
+    It 'таймаут называет последнее состояние (<State>) и не трогает процессы' -TestCases @(
+        @{ State = 'loading'; Listening = $true }
+        @{ State = 'no-mcp'; Listening = $false }
+    ) {
+        param($State, $Listening)
+        $script:Listening = $Listening
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner { Get-TestOwner $script:Listening $script:Listening 4242 }
+        Mock -ModuleName EdtWorktree Test-EdtWtMcpEndpoint { [pscustomobject]@{ State = 'loading' } }
+        # Срок меряется по часам, а не по числу опросов: здесь Start-Sleep настоящий быть не может.
+        Mock -ModuleName EdtWorktree Start-Sleep { [Threading.Thread]::Sleep(200) }
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        { Invoke-Wait -TimeoutSec 1 } | Should -Throw "*Таймаут*18765*(1 с)*$State*"
+        $sw.Elapsed.TotalSeconds | Should -BeGreaterOrEqual 0.9
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan 5
+        Should -Invoke Stop-Process -ModuleName EdtWorktree -Exactly 0
+        Should -Invoke Stop-EdtWtProcesses -ModuleName EdtWorktree -Exactly 0
+    }
+
+    It 'предел опроса и паузы не выходит за оставшееся время' {
+        Mock -ModuleName EdtWorktree Test-EdtWtMcpEndpoint { [pscustomobject]@{ State = 'loading' } }
+        Mock -ModuleName EdtWorktree Start-Sleep { [Threading.Thread]::Sleep(1100) }
+        { Invoke-Wait -TimeoutSec 1 -PollIntervalSec 60 } | Should -Throw '*Таймаут*'
+        Should -Invoke Test-EdtWtMcpEndpoint -ModuleName EdtWorktree -ParameterFilter { $TimeoutSec -eq 1 }
+        Should -Invoke Start-Sleep -ModuleName EdtWorktree -ParameterFilter { $Milliseconds -le 1000 }
+    }
+
+    It 'при большом запасе времени опрос идёт с пределом 5 с' {
+        $null = Invoke-Wait -TimeoutSec 600
+        Should -Invoke Test-EdtWtMcpEndpoint -ModuleName EdtWorktree -ParameterFilter { $TimeoutSec -eq 5 }
     }
 }
