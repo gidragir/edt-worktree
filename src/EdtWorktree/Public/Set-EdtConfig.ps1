@@ -5,7 +5,7 @@
     .DESCRIPTION
         Допустимые ключи: paths.repos_root, paths.worktrees_root, paths.workspaces_root,
         edt.cli_path, edt.vm_path, edt.prefs_source, edt.max_heap, edt.gui_max_heap,
-        edt.extra_vmargs, edt.timeout_sec, git.remote, git.branch_prefix.
+        edt.extra_vmargs, edt.timeout_sec, git.remote, git.branch_prefix, mcp.port_range.
         Значение 'null' или пустое сбрасывает параметр (авто или значение по умолчанию).
     .PARAMETER Key
         Ключ вида раздел.имя.
@@ -36,6 +36,7 @@
         'edt.timeout_sec'       = 'positiveInt'
         'git.remote'            = 'string'
         'git.branch_prefix'     = 'string'
+        'mcp.port_range'        = 'portRange'
     }
     if (-not $kinds.Contains($Key)) {
         throw "Неизвестный ключ '$Key'. Допустимые ключи: $($kinds.Keys -join ', ')."
@@ -56,6 +57,16 @@
                     throw "Недопустимое значение '$Value' для $Key. Ожидается целое число больше нуля."
                 }
                 $newValue = $n
+            }
+            'portRange' {
+                [int]$from = 0
+                [int]$to = 0
+                if ($Value -notmatch '^(\d+)-(\d+)$' -or
+                    -not [int]::TryParse($Matches[1], [ref]$from) -or
+                    -not [int]::TryParse($Matches[2], [ref]$to) -or
+                    $from -lt 1024 -or $to -gt 65535 -or $from -gt $to) {
+                    throw "Недопустимое значение '$Value' для $Key. Ожидается диапазон портов от-до (1024..65535, начало <= конец), например 32911-32999."
+                }
             }
             'path' {
                 if (-not (Test-Path -LiteralPath $Value)) {

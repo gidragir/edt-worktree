@@ -22,6 +22,7 @@ Describe 'Конфигурация EdtWorktree v3' {
             $cfg.git.remote | Should -Be 'origin'
             $cfg.git.branch_prefix | Should -Be 'feature/'
             $cfg.edt.timeout_sec | Should -Be 7200
+            $cfg.mcp.port_range | Should -Be '32911-32999'
             Test-Path $script:CfgPath | Should -BeFalse
         }
 
@@ -35,6 +36,7 @@ Describe 'Конфигурация EdtWorktree v3' {
             $cfg.paths.repos_root | Should -Be 'X:\repos'
             $cfg.paths.worktrees_root | Should -Not -BeNullOrEmpty
             $cfg.edt.timeout_sec | Should -Be 7200
+            $cfg.mcp.port_range | Should -Be '32911-32999'
             $cfg.custom.x | Should -Be 1
         }
 
@@ -66,6 +68,19 @@ Describe 'Конфигурация EdtWorktree v3' {
                 { & $m { Save-EdtWtConfig -Config (Get-EdtWtConfig) } } | Should -Throw '*Конфиг повреждён*'
                 [IO.File]::ReadAllBytes($script:CfgPath) | Should -Be $before
             }
+        }
+        It 'Set-EdtConfig сохраняет корректный mcp.port_range и сбрасывает через null' {
+            Set-EdtConfig -Key mcp.port_range -Value '33000-33050' -Confirm:$false
+            (& $m { Get-EdtWtConfig }).mcp.port_range | Should -Be '33000-33050'
+            Set-EdtConfig -Key mcp.port_range -Value 'null' -Confirm:$false
+            (& $m { Get-EdtWtConfig }).mcp.port_range | Should -Be '32911-32999'
+        }
+
+        It 'Set-EdtConfig отклоняет недопустимый mcp.port_range' {
+            { Set-EdtConfig -Key mcp.port_range -Value '80-90' -Confirm:$false } | Should -Throw '*диапазон*'
+            { Set-EdtConfig -Key mcp.port_range -Value '33050-33000' -Confirm:$false } | Should -Throw '*диапазон*'
+            { Set-EdtConfig -Key mcp.port_range -Value 'abc' -Confirm:$false } | Should -Throw '*диапазон*'
+            { Set-EdtConfig -Key mcp.port_range -Value '33000-70000' -Confirm:$false } | Should -Throw '*диапазон*'
         }
     }
 

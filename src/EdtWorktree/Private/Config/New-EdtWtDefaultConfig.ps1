@@ -34,6 +34,9 @@
             remote        = 'origin'
             branch_prefix = 'feature/'
         }
+        mcp      = [PSCustomObject]@{
+            port_range = '32911-32999'
+        }
         projects = [PSCustomObject]@{}
     }
 }

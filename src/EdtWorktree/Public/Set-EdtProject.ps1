@@ -8,6 +8,8 @@
         Новая эталонная ветка.
     .PARAMETER CfProject
         Конфигурация (папка или относительный путь), найденная в клоне.
+    .PARAMETER McpName
+        Имя MCP-сервера для проекта (например, edt-amadeo).
     .EXAMPLE
         Set-EdtProject demo -RefBranch pre-prod
     #>
@@ -16,10 +18,13 @@
     param(
         [Parameter(Mandatory, Position = 0)][string]$Name,
         [string]$RefBranch,
-        [string]$CfProject
+        [string]$CfProject,
+        [string]$McpName
     )
 
-    if (-not $RefBranch -and -not $CfProject) { throw 'Укажите -RefBranch <ветка> и/или -CfProject <путь>.' }
+    if (-not $RefBranch -and -not $CfProject -and -not $McpName) {
+        throw 'Укажите -RefBranch <ветка>, -CfProject <путь> и/или -McpName <имя>.'
+    }
 
     $cfg = Get-EdtWtConfig
     $def = Get-EdtWtProjectDef -Config $cfg -Name $Name
@@ -35,9 +40,11 @@
     $what = @()
     if ($RefBranch) { $what += "ветка $RefBranch" }
     if ($cf) { $what += "конфигурация $cf" }
+    if ($McpName) { $what += "MCP $McpName" }
     if ($PSCmdlet.ShouldProcess($Name, "Изменить: $($what -join ', ')")) {
         if ($RefBranch) { Set-EdtWtProjectProperty -Def $def -Name 'ref_branch' -Value $RefBranch }
         if ($cf) { Set-EdtWtProjectProperty -Def $def -Name 'cf_project' -Value $cf }
+        if ($McpName) { Set-EdtWtProjectProperty -Def $def -Name 'mcp_name' -Value $McpName }
         Save-EdtWtConfig -Config $cfg | Out-Null
         Write-Host "✓ Проект '$Name' обновлён." -ForegroundColor Green
     }

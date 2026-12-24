@@ -206,6 +206,15 @@ Describe 'Команды edt project' {
             Set-EdtProject -Name 'two' -RefBranch 'x' -WhatIf
             (Read-TestConfig).projects.two.ref_branch | Should -Be 'dev'
         }
+        It 'устанавливает mcp_name через -McpName' {
+            Set-EdtProject -Name 'two' -McpName 'edt-amadeo'
+            (Read-TestConfig).projects.two.mcp_name | Should -Be 'edt-amadeo'
+        }
+        It '-McpName с -WhatIf не меняет конфиг' {
+            $before = Get-Content -LiteralPath $script:cfg -Raw
+            Set-EdtProject -Name 'two' -McpName 'edt-amadeo' -WhatIf
+            Get-Content -LiteralPath $script:cfg -Raw | Should -Be $before
+        }
     }
 
     Context 'Remove-EdtProject' {
