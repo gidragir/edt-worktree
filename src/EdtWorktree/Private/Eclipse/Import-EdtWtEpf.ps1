@@ -34,6 +34,11 @@
             $skipped++
             continue
         }
+        # mcpServerPort относится к конкретной рабочей области и назначается отдельно.
+        if ($node -eq 'com.ditrix.edt.mcp.server' -and $name -eq 'mcpServerPort') {
+            $skipped++
+            continue
+        }
         if (-not $byNode.Contains($node)) { $byNode[$node] = [ordered]@{} }
         $byNode[$node][$name] = $entries[$key]
     }
@@ -50,11 +55,7 @@
             $applied++
         }
         if (-not $values.Contains('eclipse.preferences.version')) { $values['eclipse.preferences.version'] = '1' }
-        # Eclipse пишет ключи по порядку строк (TreeMap), CRLF на Windows.
-        [string[]]$names = @($values.Keys)
-        [Array]::Sort($names, [StringComparer]::Ordinal)
-        $text = (@($names | ForEach-Object { "$_=$($values[$_])" }) -join "`r`n") + "`r`n"
-        [System.IO.File]::WriteAllText($file, $text, [System.Text.Encoding]::Latin1)
+        Write-EdtWtPropertiesFile -Path $file -Values $values
     }
 
     return [PSCustomObject]@{
