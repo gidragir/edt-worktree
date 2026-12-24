@@ -119,13 +119,13 @@ Describe 'Find-EdtWtFreeMcpPort' {
 
         $port = & $script:Mod {
             param($r)
-            Find-EdtWtFreeMcpPort -WorkspacesRoot $r -PortRange '18100-18105' -ProbeScript { param($p) $true }
+            Find-EdtWtFreeMcpPort -WorkspacesRoot $r -PortRange '18100-18105' -ProbeScript { $true }
         } $root
         $port | Should -Be 18102
 
         $portExcl = & $script:Mod {
             param($r, $ex)
-            Find-EdtWtFreeMcpPort -WorkspacesRoot $r -PortRange '18100-18105' -ExcludeWorkspace $ex -ProbeScript { param($p) $true }
+            Find-EdtWtFreeMcpPort -WorkspacesRoot $r -PortRange '18100-18105' -ExcludeWorkspace $ex -ProbeScript { $true }
         } $root $ws1
         $portExcl | Should -Be 18100
     }
@@ -173,7 +173,7 @@ Describe 'Find-EdtWtFreeMcpPort' {
         { & $script:Mod { param($r) Find-EdtWtFreeMcpPort -WorkspacesRoot $r -PortRange '18300-70000' } $root } | Should -Throw
 
         & $script:Mod { param($w) Set-EdtWtMcpPort -WorkspaceDir $w -Port 18300 } $ws1
-        { & $script:Mod { param($r) Find-EdtWtFreeMcpPort -WorkspacesRoot $r -PortRange '18300-18300' -ProbeScript { param($p) $true } } $root } | Should -Throw
+        { & $script:Mod { param($r) Find-EdtWtFreeMcpPort -WorkspacesRoot $r -PortRange '18300-18300' -ProbeScript { $true } } $root } | Should -Throw
     }
 
     It 'два параллельных runspace с мьютексом (включая заброшенный) получают разные порты' {
@@ -207,7 +207,7 @@ Describe 'Find-EdtWtFreeMcpPort' {
                 if (-not $acquired) { throw 'Timeout waiting for mutex' }
                 return & $mod {
                     param($r, $w, $rng)
-                    $p = Find-EdtWtFreeMcpPort -WorkspacesRoot $r -PortRange $rng -ExcludeWorkspace $w -ProbeScript { param($x) $true }
+                    $p = Find-EdtWtFreeMcpPort -WorkspacesRoot $r -PortRange $rng -ExcludeWorkspace $w -ProbeScript { $true }
                     Set-EdtWtMcpPort -WorkspaceDir $w -Port $p
                     return $p
                 } $WorkspacesRoot $WorkspaceDir $PortRange
@@ -399,6 +399,88 @@ Describe 'Invoke-EdtWorktreeOpen -McpPort' {
         $out = Invoke-EdtWorktreeOpen -McpPort auto -WhatIf 6>&1 | Out-String
         $out | Should -Match 'MCP порт \(уже записан\): 32950'
         $out | Should -Not -Match 'будет записан'
+    }
+
+    It '-McpPort auto меняет порт, записанный и в другой области, на свободный' {
+        Write-TestPort $script:Ws 32950
+        Write-TestPort (Join-Path $script:WsRoot 'other\feature-b') 32950
+        Invoke-EdtWorktreeOpen -McpPort auto 6>$null
+        $script:PortAtGui | Should -BeGreaterOrEqual 18500
+        $script:PortAtGui | Should -BeLessOrEqual 18540
+        Get-TestPort (Join-Path $script:WsRoot 'other\feature-b') | Should -Be 32950
+    }
+
+    It '-McpPort auto при совпадении портов и открытой IDE - ошибка, порт не меняется' {
+        Write-TestPort $script:Ws 32950
+        Write-TestPort (Join-Path $script:WsRoot 'other\feature-b') 32950
+        Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses { [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = 4242 } }
+        { Invoke-EdtWorktreeOpen -McpPort auto 6>$null } | Should -Throw '*4242*'
+        Get-TestPort $script:Ws | Should -Be 32950
+        Should -Invoke Initialize-EdtWtWorkspace -ModuleName EdtWorktree -Exactly 0
+    }
+
+    It '-McpPort auto -WhatIf при совпадении портов показывает новый порт и не пишет его' {
+        Write-TestPort $script:Ws 32950
+        Write-TestPort (Join-Path $script:WsRoot 'other\feature-b') 32950
+        $out = Invoke-EdtWorktreeOpen -McpPort auto -WhatIf 6>&1 | Out-String
+        $out | Should -Match 'MCP порт \(будет записан\): 185\d\d'
+        Get-TestPort $script:Ws | Should -Be 32950
+    }
+
+    It 'порт, записанный параллельной командой во время открытия, не затирается (<Name>)' -TestCases @(
+        @{ Name = 'auto, порта не было'; Before = $null; OpenArgs = @{ McpPort = 'auto' } }
+        @{ Name = 'auto, порт был'; Before = 32940; OpenArgs = @{ McpPort = 'auto' } }
+        @{ Name = 'без -McpPort'; Before = 32940; OpenArgs = @{} }
+    ) {
+        if ($Before) { Write-TestPort $script:Ws $Before }
+        Mock -ModuleName EdtWorktree Copy-EdtWtPreferences { Write-TestPort $script:Ws 32941 }
+        Invoke-EdtWorktreeOpen @OpenArgs 6>$null
+        $script:PortAtGui | Should -Be 32941
+    }
+
+    It 'IDE открылась во время подготовки - порт не пишется, ошибка (<Name>)' -TestCases @(
+        @{ Name = 'явный порт'; OpenArgs = @{ McpPort = '32950' }; Left = 32940 }
+        @{ Name = 'auto, порт занят другой областью'; OpenArgs = @{ McpPort = 'auto' }; Left = 32940 }
+        @{ Name = '-Refresh'; OpenArgs = @{ Refresh = $true }; Left = $null }
+    ) {
+        Write-TestPort $script:Ws 32940
+        Write-TestPort (Join-Path $script:WsRoot 'other\feature-b') 32940
+        $script:IdeStarted = $false
+        Mock -ModuleName EdtWorktree Copy-EdtWtPreferences { $script:IdeStarted = $true }
+        Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses {
+            if ($script:IdeStarted) { [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = 4242 } }
+        }
+        { Invoke-EdtWorktreeOpen @OpenArgs 6>$null } | Should -Throw '*4242*'
+        Get-TestPort $script:Ws | Should -Be $Left
+        Should -Invoke Start-EdtWtGui -ModuleName EdtWorktree -Exactly 0
+    }
+
+    It '-Refresh с явным -McpPort записывает новый порт, а не прежний' {
+        Write-TestPort $script:Ws 32940
+        Invoke-EdtWorktreeOpen -Refresh -McpPort 32950 6>$null
+        $script:PortAtCopy | Should -BeNullOrEmpty
+        $script:PortAtGui | Should -Be 32950
+    }
+
+    It '-Refresh возвращает прежний порт, даже если свой порт записан в эталоне (<Name>)' -TestCases @(
+        @{ Name = 'auto'; OpenArgs = @{ McpPort = 'auto' } }
+        @{ Name = 'без -McpPort'; OpenArgs = @{} }
+    ) {
+        Write-TestPort $script:Ws 32950
+        Write-TestPort $script:OpenCtx.ReferenceWsDir 32930
+        Mock -ModuleName EdtWorktree Initialize-EdtWtWorkspace { Write-TestPort $script:Ws 32930; $true }
+        Invoke-EdtWorktreeOpen -Refresh @OpenArgs 6>$null
+        $script:PortAtGui | Should -Be 32950
+    }
+
+    It '-Refresh -WhatIf показывает прежний порт как будущую запись и ничего не меняет' {
+        Write-TestPort $script:Ws 32950
+        Mock -ModuleName EdtWorktree Initialize-EdtWtWorkspace { $true }
+        $prefs = Get-TestPrefsPath $script:Ws
+        $before = [IO.File]::ReadAllBytes($prefs)
+        $out = Invoke-EdtWorktreeOpen -Refresh -WhatIf 6>&1 | Out-String
+        $out | Should -Match 'MCP порт \(будет записан\): 32950'
+        [IO.File]::ReadAllBytes($prefs) | Should -Be $before
     }
 
     It 'явный порт другой области - предупреждение с её именем, порт всё равно пишется' {

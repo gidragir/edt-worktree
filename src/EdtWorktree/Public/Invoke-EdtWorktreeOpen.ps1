@@ -26,10 +26,11 @@
 
     .PARAMETER McpPort
         Порт сервера EDT-MCP: число 1024..65535 или auto. auto оставляет уже
-        заданный порт области, иначе берёт свободный из mcp.port_range. Если
-        явный порт записан и в другой рабочей области, выводится
-        предупреждение. Если область открыта в IDE с другим портом - ошибка.
-        С -WhatIf порт только показывается.
+        заданный порт области, если он не записан и в другой рабочей области,
+        иначе берёт свободный из mcp.port_range. Если явный порт записан и в
+        другой рабочей области, выводится предупреждение. Если порт нужно
+        сменить, а область открыта в IDE, - ошибка. С -WhatIf порт только
+        показывается.
 
     .EXAMPLE
         Invoke-EdtWorktreeOpen
@@ -62,14 +63,15 @@
 
     # Читается до Initialize-EdtWtWorkspace: -Refresh удаляет область вместе с портом.
     $previousPort = Get-EdtWtMcpPort -WorkspaceDir $ctx.WorkspaceDir
-    $portChanges = $portRequested -and $(if ($portAuto) { $null -eq $previousPort } else { $explicitPort -ne $previousPort })
-    if ($portChanges) {
-        $running = @(Get-EdtWtWorkspaceProcesses -WorkspaceDir $ctx.WorkspaceDir)
-        if ($running.Count -gt 0) {
-            $busy = ($running | ForEach-Object { "$($_.Name):$($_.ProcessId)" }) -join ', '
-            $current = if ($null -ne $previousPort) { "$previousPort" } else { 'не задан' }
-            throw "Порт MCP не изменить: рабочая область $($ctx.WorkspaceDir) открыта в EDT ($busy), а EDT перезаписывает настройки при выходе. Текущий порт: $current. Закройте IDE и повторите команду."
+    $workspacesRoot = (Get-EdtWtConfig).paths.workspaces_root -replace '/', '\'
+    if ($portRequested) {
+        $portChanges = if (-not $portAuto) {
+            $explicitPort -ne $previousPort
+        } else {
+            $null -eq $previousPort -or
+            @(Get-EdtWtMcpPortHolder -WorkspacesRoot $workspacesRoot -Port $previousPort -ExcludeWorkspace $ctx.WorkspaceDir).Count -gt 0
         }
+        if ($portChanges) { Assert-EdtWtMcpPortWritable -WorkspaceDir $ctx.WorkspaceDir }
     }
 
     Write-Host "==> Открытие рабочей области EDT" -ForegroundColor Green
@@ -115,7 +117,6 @@
 
     # Порт пишется после переноса настроек IDE и до запуска: EDT читает его при старте.
     if ($portRequested -or $null -ne $previousPort) {
-        $workspacesRoot = (Get-EdtWtConfig).paths.workspaces_root -replace '/', '\'
         # Выбор и запись - под мьютексом: параллельные edt open не должны взять один порт.
         $mutex = [System.Threading.Mutex]::new($false, 'Local\EdtWorktree.McpPort')
         $acquired = $false
@@ -130,23 +131,25 @@
                 throw 'Порт MCP не записан: другой edt open удерживает выбор порта дольше 30 с. Повторите команду.'
             }
 
-            if ($portRequested -and -not $portAuto) {
-                $targetPort = $explicitPort
-                $samePort = @(Get-ChildItem -LiteralPath $workspacesRoot -Directory -ErrorAction SilentlyContinue |
-                    Get-ChildItem -Directory -ErrorAction SilentlyContinue |
-                    Where-Object { -not (Test-EdtWtSamePath $_.FullName $ctx.WorkspaceDir) -and (Get-EdtWtMcpPort -WorkspaceDir $_.FullName) -eq $targetPort } |
-                    ForEach-Object { "$($_.Parent.Name)\$($_.Name)" })
-                if ($samePort.Count -gt 0) {
-                    Write-Warning "Порт MCP $targetPort уже записан в другой рабочей области: $($samePort -join ', '). При одновременной работе он достанется только одной IDE."
-                }
-            } elseif ($null -ne $previousPort) {
-                $targetPort = $previousPort
-            } else {
+            # Порт могла сменить параллельная команда, поэтому он перечитывается. После
+            # -Refresh верен прежний: область новая, порт в ней мог прийти только из эталона.
+            $currentPort = Get-EdtWtMcpPort -WorkspaceDir $ctx.WorkspaceDir
+            $ownPort = if ($null -eq $currentPort -or ($Refresh -and $null -ne $previousPort)) { $previousPort } else { $currentPort }
+
+            $targetPort = if ($portRequested -and -not $portAuto) { $explicitPort } else { $ownPort }
+            $holders = @(if ($portRequested -and $null -ne $targetPort) {
+                    Get-EdtWtMcpPortHolder -WorkspacesRoot $workspacesRoot -Port $targetPort -ExcludeWorkspace $ctx.WorkspaceDir
+                })
+            if ($portAuto -and ($null -eq $targetPort -or $holders.Count -gt 0)) {
                 $targetPort = Find-EdtWtFreeMcpPort -WorkspacesRoot $workspacesRoot -PortRange (Get-EdtWtConfig).mcp.port_range -ExcludeWorkspace $ctx.WorkspaceDir
+            } elseif ($holders.Count -gt 0) {
+                Write-Warning "Порт MCP $targetPort уже записан в другой рабочей области: $($holders -join ', '). При одновременной работе он достанется только одной IDE."
             }
 
-            $written = $targetPort -eq (Get-EdtWtMcpPort -WorkspaceDir $ctx.WorkspaceDir)
+            $written = $targetPort -eq $currentPort
             if (-not $written -and $PSCmdlet.ShouldProcess($ctx.WorkspaceDir, "Записать порт MCP $targetPort")) {
+                # IDE могли открыть, пока готовилась область.
+                Assert-EdtWtMcpPortWritable -WorkspaceDir $ctx.WorkspaceDir
                 Set-EdtWtMcpPort -WorkspaceDir $ctx.WorkspaceDir -Port $targetPort
                 Write-Host "    MCP порт: $targetPort" -ForegroundColor Cyan
             } elseif ($WhatIfPreference) {
