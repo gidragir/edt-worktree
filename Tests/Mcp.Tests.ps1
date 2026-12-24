@@ -567,3 +567,251 @@ Describe 'Invoke-EdtWorktreeOpen -McpPort -WhatIf без рабочей обла
         Should -Invoke Start-EdtWtGui -ModuleName EdtWorktree -Exactly 0
     }
 }
+
+Describe 'Get-EdtWtPortOwner' {
+    BeforeAll {
+        $script:OwnerWs = Join-Path $TestDrive 'ws-owner'
+        $script:OtherWs = Join-Path $TestDrive 'ws-other'
+    }
+
+    BeforeEach {
+        Mock -ModuleName EdtWorktree Get-CimInstance {
+            $ws = switch -Regex ($Filter) { '= 1234$' { $script:OwnerWs } '= 5678$' { $script:OtherWs } }
+            if ($ws) { [pscustomobject]@{ Name = '1cedt.exe'; CommandLine = "1cedt.exe -data `"$ws`"" } }
+        }
+    }
+
+    It 'порт никто не слушает' {
+        Mock -ModuleName EdtWorktree Get-NetTCPConnection { }
+        $r = & $script:Mod { param($w) Get-EdtWtPortOwner -Port 18765 -WorkspaceDir $w } $script:OwnerWs
+        $r.Listening | Should -BeFalse
+        $r.IsOwner | Should -BeFalse
+        $r.ProcessId | Should -BeNullOrEmpty
+    }
+
+    It 'слушает IDE этой рабочей области' {
+        Mock -ModuleName EdtWorktree Get-NetTCPConnection { [pscustomobject]@{ OwningProcess = 1234 } }
+        $r = & $script:Mod { param($w) Get-EdtWtPortOwner -Port 18765 -WorkspaceDir $w } $script:OwnerWs
+        $r.Listening | Should -BeTrue
+        $r.IsOwner | Should -BeTrue
+        $r.ProcessId | Should -Be 1234
+        $r.ProcessName | Should -Be '1cedt.exe'
+        $r.CommandLine | Should -Match '-data'
+        Should -Invoke Get-NetTCPConnection -ModuleName EdtWorktree -ParameterFilter { $LocalPort -contains 18765 }
+    }
+
+    It 'слушает IDE другой рабочей области' {
+        Mock -ModuleName EdtWorktree Get-NetTCPConnection { [pscustomobject]@{ OwningProcess = 5678 } }
+        $r = & $script:Mod { param($w) Get-EdtWtPortOwner -Port 18765 -WorkspaceDir $w } $script:OwnerWs
+        $r.Listening | Should -BeTrue
+        $r.IsOwner | Should -BeFalse
+        $r.ProcessId | Should -Be 5678
+    }
+
+    It 'из нескольких слушателей берёт владельца рабочей области' {
+        Mock -ModuleName EdtWorktree Get-NetTCPConnection {
+            [pscustomobject]@{ OwningProcess = 5678 }
+            [pscustomobject]@{ OwningProcess = 1234 }
+        }
+        $r = & $script:Mod { param($w) Get-EdtWtPortOwner -Port 18765 -WorkspaceDir $w } $script:OwnerWs
+        $r.IsOwner | Should -BeTrue
+        $r.ProcessId | Should -Be 1234
+    }
+
+    It 'без владельца берёт первого слушателя, даже если процесс недоступен' {
+        Mock -ModuleName EdtWorktree Get-NetTCPConnection {
+            [pscustomobject]@{ OwningProcess = 4 }
+            [pscustomobject]@{ OwningProcess = 5678 }
+        }
+        $r = & $script:Mod { param($w) Get-EdtWtPortOwner -Port 18765 -WorkspaceDir $w } $script:OwnerWs
+        $r.Listening | Should -BeTrue
+        $r.IsOwner | Should -BeFalse
+        $r.ProcessId | Should -Be 4
+        $r.CommandLine | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Test-EdtWtMcpEndpoint' {
+    BeforeAll {
+        function Get-FreeLoopbackPort {
+            $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $l.Start()
+            try { $l.LocalEndpoint.Port } finally { $l.Stop() }
+        }
+
+        # Поддельный сервер MCP в отдельном runspace; останавливается закрытием listener.
+        function Enter-FakeMcp {
+            param([hashtable]$Options = @{})
+            $port = Get-FreeLoopbackPort
+            $listener = [Net.HttpListener]::new()
+            $listener.Prefixes.Add("http://127.0.0.1:$port/")
+            $listener.Start()
+            $log = [Collections.ArrayList]::Synchronized([Collections.ArrayList]::new())
+            $ps = [powershell]::Create()
+            $null = $ps.AddScript({
+                    param($listener, $log, $opt)
+                    while ($listener.IsListening) {
+                        try { $c = $listener.GetContext() } catch { break }
+                        $body = [IO.StreamReader]::new($c.Request.InputStream).ReadToEnd()
+                        $rpc = if ($body) { $body | ConvertFrom-Json }
+                        $null = $log.Add([pscustomobject]@{
+                                Verb = $c.Request.HttpMethod; Path = $c.Request.Url.AbsolutePath
+                                Method = $rpc.method; Arguments = $rpc.params.arguments; Tool = $rpc.params.name
+                                Session = $c.Request.Headers['Mcp-Session-Id']; Origin = $c.Request.Headers['Origin']
+                            })
+                        $res = $c.Response
+                        if ($opt.Status) {
+                            $res.StatusCode = $opt.Status
+                        } elseif ($c.Request.HttpMethod -eq 'POST') {
+                            $result = '{}'
+                            if ($rpc.method -eq 'initialize') {
+                                if ($opt.SessionId) { $res.AddHeader('Mcp-Session-Id', $opt.SessionId) }
+                            } else { $result = $opt.CallResult }
+                            $json = '{"jsonrpc":"2.0","id":' + $rpc.id + ',"result":' + $result + '}'
+                            if ($opt.Sse) {
+                                $res.ContentType = 'text/event-stream'
+                                $note = '{"jsonrpc":"2.0","method":"notifications/progress","params":{}}'
+                                $json = "event: message`ndata: $note`n`nevent: message`ndata: $json`n`n"
+                            } else { $res.ContentType = 'application/json' }
+                            if ($opt.Raw) { $json = $opt.Raw }
+                            $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+                            $res.OutputStream.Write($bytes, 0, $bytes.Length)
+                        }
+                        $res.Close()
+                    }
+                }).AddArgument($listener).AddArgument($log).AddArgument($Options)
+            [pscustomobject]@{ Port = $port; Log = $log; Listener = $listener; PowerShell = $ps; Async = $ps.BeginInvoke() }
+        }
+
+        function Exit-FakeMcp($Server) {
+            $Server.Listener.Close()
+            if (-not $Server.Async.AsyncWaitHandle.WaitOne(5000)) { $Server.PowerShell.Stop() }
+            $Server.PowerShell.Dispose()
+        }
+
+        function Invoke-Probe([int]$Port, [int]$TimeoutSec = 5) {
+            & $script:Mod { param($p, $t) Test-EdtWtMcpEndpoint -Port $p -TimeoutSec $t } $Port $TimeoutSec
+        }
+
+        function Get-CallResult([object[]]$Projects) {
+            @{
+                content           = @(@{ type = 'text'; text = 'digest' })
+                structuredContent = @{ workspace = 'w'; projects = $Projects }
+            } | ConvertTo-Json -Depth 6 -Compress
+        }
+    }
+
+    AfterEach {
+        if ($script:Server) { Exit-FakeMcp $script:Server; $script:Server = $null }
+    }
+
+    It 'SSE и Mcp-Session-Id: все проекты ready' {
+        $script:Server = Enter-FakeMcp @{
+            Sse = $true; SessionId = 'test-sess'
+            CallResult = Get-CallResult @(@{ name = 'Conf'; state = 'ready' }, @{ name = 'Ext'; state = 'ready'; open = $true; edtProject = $true })
+        }
+        $r = Invoke-Probe $script:Server.Port
+        $r.Error | Should -BeNullOrEmpty
+        $r.State | Should -Be 'ready'
+        $r.Projects.Name | Should -Be @('Conf', 'Ext')
+        $r.Projects.State | Should -Be @('ready', 'ready')
+
+        $log = @($script:Server.Log)
+        $log.Verb | Should -Be @('POST', 'POST', 'DELETE')
+        $log.Path | Should -Be @('/mcp', '/mcp', '/mcp')
+        $log.Method[0..1] | Should -Be @('initialize', 'tools/call')
+        $log[1].Tool | Should -Be 'list_projects'
+        $log[1].Arguments.format | Should -Be 'json'
+        $log[0].Session | Should -BeNullOrEmpty
+        $log[1].Session | Should -Be 'test-sess'
+        $log[2].Session | Should -Be 'test-sess'
+        @($log.Origin | Where-Object { $_ }) | Should -BeNullOrEmpty
+    }
+
+    It 'обычный JSON без сессии: ready, DELETE не отправляется' {
+        $script:Server = Enter-FakeMcp @{ CallResult = Get-CallResult @(@{ name = 'Conf'; state = 'ready' }) }
+        (Invoke-Probe $script:Server.Port).State | Should -Be 'ready'
+        @($script:Server.Log).Verb | Should -Be @('POST', 'POST')
+    }
+
+    It 'проект в состоянии <Value> -> loading' -TestCases @(
+        @{ Value = 'building' }
+        @{ Value = 'loading' }
+        @{ Value = 'not_available' }
+        @{ Value = 'unknown' }
+    ) {
+        param($Value)
+        $script:Server = Enter-FakeMcp @{ CallResult = Get-CallResult @(@{ name = 'A'; state = 'ready' }, @{ name = 'B'; state = $Value }) }
+        $r = Invoke-Probe $script:Server.Port
+        $r.State | Should -Be 'loading'
+        $r.Projects.State | Should -Be @('ready', $Value)
+    }
+
+    It 'закрытые и не-EDT проекты не мешают готовности' {
+        $script:Server = Enter-FakeMcp @{
+            CallResult = Get-CallResult @(
+                @{ name = 'A'; state = 'ready' }
+                @{ name = 'Closed'; state = 'not_available'; open = $false }
+                @{ name = 'Plain'; state = 'unknown'; edtProject = $false })
+        }
+        (Invoke-Probe $script:Server.Port).State | Should -Be 'ready'
+    }
+
+    It 'нет ни одного учитываемого проекта -> loading (<Name>)' -TestCases @(
+        @{ Name = 'пусто'; Projects = @() }
+        @{ Name = 'только закрытый'; Projects = @(@{ name = 'C'; state = 'ready'; open = $false }) }
+    ) {
+        param($Projects)
+        $script:Server = Enter-FakeMcp @{ CallResult = Get-CallResult $Projects }
+        $r = Invoke-Probe $script:Server.Port
+        $r.State | Should -Be 'loading'
+        $r.Error | Should -BeNullOrEmpty
+    }
+
+    It 'без structuredContent берёт список из <Name>' -TestCases @(
+        @{ Name = 'content[0].text'; CallResult = '{"content":[{"type":"text","text":"{\"projects\":[{\"name\":\"A\",\"state\":\"ready\"}]}"}]}' }
+        @{ Name = 'result.projects'; CallResult = '{"projects":[{"name":"A","state":"ready"}]}' }
+    ) {
+        param($CallResult)
+        $script:Server = Enter-FakeMcp @{ CallResult = $CallResult }
+        $r = Invoke-Probe $script:Server.Port
+        $r.State | Should -Be 'ready'
+        $r.Projects.Name | Should -Be 'A'
+    }
+
+    It 'неожиданный ответ -> unknown (<Name>)' -TestCases @(
+        @{ Name = 'isError'; Options = @{ CallResult = '{"isError":true,"content":[{"type":"text","text":"boom"}]}' }; Expected = 'boom' }
+        @{ Name = 'только дайджест'; Options = @{ CallResult = '{"content":[{"type":"text","text":"digest"}]}' }; Expected = '.' }
+        @{ Name = 'не JSON'; Options = @{ Raw = '<html>' }; Expected = '.' }
+        @{ Name = 'ошибка JSON-RPC'; Options = @{ Raw = '{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"nope"}}' }; Expected = 'nope' }
+        @{ Name = 'HTTP 401'; Options = @{ Status = 401 }; Expected = '401' }
+        @{ Name = 'HTTP 403'; Options = @{ Status = 403 }; Expected = '403' }
+    ) {
+        param($Options, $Expected)
+        $script:Server = Enter-FakeMcp $Options
+        $r = Invoke-Probe $script:Server.Port
+        $r.State | Should -Be 'unknown'
+        $r.Error | Should -Match $Expected
+        @($r.Projects).Count | Should -Be 0
+    }
+
+    It 'на порту никого -> unknown' {
+        $r = Invoke-Probe (Get-FreeLoopbackPort)
+        $r.State | Should -Be 'unknown'
+        $r.Error | Should -Not -BeNullOrEmpty
+    }
+
+    It 'сервер молчит -> unknown по таймауту' {
+        $silent = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $silent.Start()
+        try {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $r = Invoke-Probe $silent.LocalEndpoint.Port 1
+            $sw.Elapsed.TotalSeconds | Should -BeLessThan 4
+            $r.State | Should -Be 'unknown'
+            $r.Error | Should -Not -BeNullOrEmpty
+        } finally {
+            $silent.Stop()
+        }
+    }
+}
