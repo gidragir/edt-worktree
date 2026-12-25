@@ -561,6 +561,15 @@ Describe 'Invoke-EdtWorktreeOpen -McpPort' {
         }
     }
 
+    It '-Wait при открытой IDE предупреждает, что явный порт записан в другой области' {
+        Write-TestPort $script:Ws 32950
+        Write-TestPort (Join-Path $script:WsRoot 'other\feature-b') 32950
+        Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses { [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = 4242 } }
+        Invoke-EdtWorktreeOpen -McpPort 32950 -Wait -WarningVariable warn -WarningAction SilentlyContinue 6>$null
+        "$warn" | Should -BeLike '*32950*other\feature-b*'
+        Should -Invoke Wait-EdtWtMcpReady -ModuleName EdtWorktree -Exactly 1
+    }
+
     It '-Wait при открытой IDE и другом порте - ошибка без ожидания' {
         Write-TestPort $script:Ws 32940
         Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses { [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = 4242 } }

@@ -119,10 +119,19 @@
         Write-Host "✓ MCP готов: http://localhost:$port/mcp" -ForegroundColor Green
     }
 
+    $warnHolders = {
+        param($Port, $Holders)
+        Write-Warning "Порт MCP $Port уже записан в другой рабочей области: $($Holders -join ', '). При одновременной работе он достанется только одной IDE."
+    }
+
     # Открытую область с -Wait не синхронизируют: клонирование, перепривязка и импорт
     # под работающей IDE невозможны. -Refresh сам закрывает IDE, поэтому идёт обычным путём.
     if ($Wait -and -not $Refresh -and @(Get-EdtWtWorkspaceProcesses -WorkspaceDir $ctx.WorkspaceDir).Count -gt 0) {
         Write-Host "==> Рабочая область уже открыта в EDT: $($ctx.WorkspaceDir)" -ForegroundColor Green
+        if ($portRequested -and -not $portAuto) {
+            $holders = @(Get-EdtWtMcpPortHolder -WorkspacesRoot $workspacesRoot -Port $explicitPort -ExcludeWorkspace $ctx.WorkspaceDir)
+            if ($holders.Count -gt 0) { & $warnHolders $explicitPort $holders }
+        }
         if (-not $WhatIfPreference) { & $waitReady }
         return
     }
@@ -196,7 +205,7 @@
             if ($portAuto -and ($null -eq $targetPort -or $holders.Count -gt 0)) {
                 $targetPort = Find-EdtWtFreeMcpPort -WorkspacesRoot $workspacesRoot -PortRange (Get-EdtWtConfig).mcp.port_range -ExcludeWorkspace $ctx.WorkspaceDir
             } elseif ($holders.Count -gt 0) {
-                Write-Warning "Порт MCP $targetPort уже записан в другой рабочей области: $($holders -join ', '). При одновременной работе он достанется только одной IDE."
+                & $warnHolders $targetPort $holders
             }
 
             $written = $targetPort -eq $currentPort
