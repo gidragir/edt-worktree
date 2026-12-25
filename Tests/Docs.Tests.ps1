@@ -56,10 +56,17 @@ Describe 'Документация' {
 
     It 'README: doctor не показывает вид установки, карта файлов по фактической раскладке' {
         $script:Readme | Should -Not -Match '`edt doctor`\s+показывает его'
-        foreach ($p in 'src/EdtWorktree/Private/Install', 'src/EdtWorktree/Private/Config', 'src/EdtWorktree/bin/shim', 'src/EdtWorktree/Public/') {
+        foreach ($p in @(
+            'src/EdtWorktree/Classes',
+            'src/EdtWorktree/Services',
+            'src/EdtWorktree/Commands',
+            'src/EdtWorktree/Cli',
+            'src/EdtWorktree/Public/Invoke-EdtCommand.ps1',
+            'src/EdtWorktree/bin/shim'
+        )) {
             $script:Readme | Should -Match ([regex]::Escape($p))
         }
-        foreach ($old in 'WorktreeCommands', 'ConfigCommands', 'LifecycleCommands', 'EclipseLocation', 'GitWorktree') {
+        foreach ($old in 'WorktreeCommands', 'ConfigCommands', 'LifecycleCommands', 'EclipseLocation', 'GitWorktree', 'Private/Install', 'Private/Config') {
             $script:Readme | Should -Not -Match $old
         }
     }
@@ -69,8 +76,10 @@ Describe 'Документация' {
         $bytes[-1] | Should -Be 10
     }
 
-    It 'CHANGELOG содержит раздел 4.0.0' {
-        Get-Content -LiteralPath (Join-Path $script:RepoRoot 'CHANGELOG.md') -Raw | Should -Match '## \[4\.0\.0\]'
+    It 'CHANGELOG содержит разделы 5.0.0 и 4.0.0' {
+        $changelog = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'CHANGELOG.md') -Raw
+        $changelog | Should -Match '## \[5\.0\.0\]'
+        $changelog | Should -Match '## \[4\.0\.0\]'
     }
 
     It 'README описывает ручную установку из ZIP с Unblock-File' {

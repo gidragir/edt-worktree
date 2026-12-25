@@ -9,28 +9,33 @@
     $script:UserHome = Join-Path $script:TestCfg.Root 'Иван Петров'
     $env:EDT_SHIM_DIR = Join-Path $script:UserHome 'AppData\Local\EdtWorktree\bin'
 
-    # Сборка выпуска во временный каталог: zip и установщик как в релизе.
-    $script:BuildDir = Join-Path $script:UserHome 'сборка out'
-    $script:Build = & (Join-Path $script:RepoRoot 'scripts\build.ps1') -OutputDir $script:BuildDir 6>$null
-    $script:Version = $script:Build.Version
-
-    # Архив ветки в раскладке GitHub: <repo>-<ветка>\src\EdtWorktree\...
-    $branchRoot = Join-Path $script:UserHome 'branch-src'
-    $branchModule = Join-Path $branchRoot 'edt-worktree-feature-x\src\EdtWorktree'
-    New-Item -ItemType Directory -Path (Split-Path -Parent $branchModule) -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $script:RepoRoot 'src\EdtWorktree') -Destination $branchModule -Recurse
-    New-Item -ItemType Directory -Path (Join-Path $branchRoot 'edt-worktree-feature-x\Tests') -Force | Out-Null
-    $script:BranchZip = Join-Path $script:UserHome 'branch.zip'
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::CreateFromDirectory($branchRoot, $script:BranchZip)
-
-    # Копия установщика вне клона: $PSScriptRoot без src\, как под irm | iex.
-    $script:StandaloneDir = Join-Path $script:UserHome 'standalone'
-    New-Item -ItemType Directory -Path $script:StandaloneDir -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $script:RepoRoot 'scripts\install.ps1') -Destination $script:StandaloneDir
-
     $env:EDT_INSTALL_NO_AUTORUN = '1'
-    . (Join-Path $script:StandaloneDir 'install.ps1')
+    . (Join-Path $script:RepoRoot 'scripts\install.ps1')
+
+    # Сборка выпуска и тестовые архивы готовятся лениво только для -Tag 'Slow'.
+    $script:Build = $null
+    $script:BuildDir = Join-Path $script:UserHome 'сборка out'
+    $script:Version = $null
+    $script:BranchZip = Join-Path $script:UserHome 'branch.zip'
+    $script:StandaloneDir = Join-Path $script:UserHome 'standalone'
+    $script:EnsureBuild = {
+        if ($script:Build) { return }
+        $script:Build = & (Join-Path $script:RepoRoot 'scripts\build.ps1') -OutputDir $script:BuildDir 6>$null
+        $script:Version = $script:Build.Version
+
+        # Архив ветки в раскладке GitHub: <repo>-<ветка>\src\EdtWorktree\...
+        $branchRoot = Join-Path $script:UserHome 'branch-src'
+        $branchModule = Join-Path $branchRoot 'edt-worktree-feature-x\src\EdtWorktree'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $branchModule) -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $script:RepoRoot 'src\EdtWorktree') -Destination $branchModule -Recurse
+        New-Item -ItemType Directory -Path (Join-Path $branchRoot 'edt-worktree-feature-x\Tests') -Force | Out-Null
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory($branchRoot, $script:BranchZip)
+
+        # Копия установщика вне клона: $PSScriptRoot без src\, как под irm | iex.
+        New-Item -ItemType Directory -Path $script:StandaloneDir -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $script:RepoRoot 'scripts\install.ps1') -Destination $script:StandaloneDir
+    }
 
     $script:Pwsh = (Get-Process -Id $PID).Path
     $script:NewCase = {
@@ -47,6 +52,10 @@ AfterAll {
 }
 
 Describe 'Install-EdtWorktree из zip' -Tag 'Slow' {
+    BeforeAll {
+        & $script:EnsureBuild
+        . (Join-Path $script:StandaloneDir 'install.ps1')
+    }
     BeforeEach {
         $env:EDT_PATH_SCOPE | Should -BeExactly 'Process'
         $script:case = & $script:NewCase
@@ -310,6 +319,10 @@ Describe 'Install-EdtWorktree из zip' -Tag 'Slow' {
 }
 
 Describe 'Install-EdtWorktree -Dev' -Tag 'Slow' {
+    BeforeAll {
+        & $script:EnsureBuild
+        . (Join-Path $script:StandaloneDir 'install.ps1')
+    }
     BeforeEach {
         $script:case = & $script:NewCase
         $script:mods = Join-Path $script:case 'Документы\PowerShell\Modules'

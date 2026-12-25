@@ -261,12 +261,16 @@ function Resolve-EdtWtGuiJvm {
     }
 
     if (-not $PSBoundParameters.ContainsKey('SearchRoots')) {
-        $SearchRoots = @(
-            (Join-Path -Path $env:ProgramFiles -ChildPath 'Zulu' -AdditionalChildPath '*'),
-            (Join-Path -Path $env:ProgramFiles -ChildPath 'BellSoft' -AdditionalChildPath '*'),
-            (Join-Path -Path $env:ProgramFiles -ChildPath 'Axiom*' -AdditionalChildPath '*'),
-            (Join-Path -Path $env:ProgramFiles -ChildPath 'Java' -AdditionalChildPath '*')
-        )
+        $SearchRoots = if ($env:ProgramFiles) {
+            @(
+                (Join-Path -Path $env:ProgramFiles -ChildPath 'Zulu' -AdditionalChildPath '*'),
+                (Join-Path -Path $env:ProgramFiles -ChildPath 'BellSoft' -AdditionalChildPath '*'),
+                (Join-Path -Path $env:ProgramFiles -ChildPath 'Axiom*' -AdditionalChildPath '*'),
+                (Join-Path -Path $env:ProgramFiles -ChildPath 'Java' -AdditionalChildPath '*')
+            )
+        } else {
+            @()
+        }
     }
     foreach ($root in $SearchRoots) {
         if (-not $root) { continue }

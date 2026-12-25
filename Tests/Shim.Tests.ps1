@@ -1,7 +1,7 @@
 ﻿BeforeAll {
     . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
     $script:TestCfg = Enter-EdtWtTestConfig
-    Import-Module (Get-EdtWtTestModulePath) -Force -DisableNameChecking
+    $script:M = Import-EdtWtTestModule -PassThru
 
     $script:Root = $script:TestCfg.Root
     # Профиль с пробелом и кириллицей, как у реального пользователя.
@@ -25,7 +25,6 @@
         $fake = "[CmdletBinding()]`nparam([Parameter(ValueFromRemainingArguments)][string[]]`$A)`nWrite-Output ('VERSION=$v ARGS=' + (`$A -join '|') + ' VERBOSE=' + `$PSBoundParameters.ContainsKey('Verbose'))`nexit ([int]`$A[0])`n"
         [IO.File]::WriteAllText((Join-Path $base 'bin\edt.ps1'), $fake, [Text.UTF8Encoding]::new($true))
     }
-    $script:M = Get-Module EdtWorktree
     function script:Install-Shim { & $script:M { Install-EdtWtShim } }
     function script:Remove-Shim { & $script:M { Remove-EdtWtShim } }
 

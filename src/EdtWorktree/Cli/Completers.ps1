@@ -267,7 +267,7 @@ function Register-EdtWtCompleters {
                             $configKeys = @(
                                 'paths.repos_root', 'paths.worktrees_root', 'paths.workspaces_root',
                                 'edt.cli_path', 'edt.gui_path', 'edt.vm_path', 'edt.max_heap',
-                                'edt.gui_max_heap', 'edt.timeout_sec', 'edt.extra_vmargs',
+                                'edt.gui_max_heap', 'edt.timeout_sec', 'edt.extra_vmargs', 'edt.prefs_source',
                                 'edt.vrunner_path', 'git.remote', 'git.branch_prefix', 'mcp.port_range'
                             )
                             foreach ($k in $configKeys) { $candidates.Add($k) }

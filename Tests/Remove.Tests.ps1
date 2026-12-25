@@ -10,7 +10,7 @@ AfterAll {
     Exit-EdtWtTestConfig -State $script:TestCfg
 }
 
-Describe 'Invoke-EdtWorktreeClean (B1, B2, B9)' {
+Describe 'Invoke-EdtWorktreeClean (B1, B2, B9)' -Tag 'Slow' {
     BeforeEach {
         $script:Root = New-EdtWtTestRoot
         $script:ReposRoot = Join-Path $script:Root 'repos'

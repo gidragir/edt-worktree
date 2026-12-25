@@ -371,7 +371,7 @@ function Test-EdtWtMcpEndpoint {
         }
 
         $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-        $messages = if ($response.Content.Headers.ContentType.MediaType -eq 'text/event-stream') {
+        $messages = if ($response.Content.Headers.ContentType?.MediaType -eq 'text/event-stream') {
             foreach ($sseEvent in ($body -split '\r?\n\r?\n')) {
                 $data = @($sseEvent -split '\r?\n' | Where-Object { $_.StartsWith('data:') } | ForEach-Object { $_.Substring(5).TrimStart() })
                 if ($data) { ($data -join "`n") | ConvertFrom-Json }

@@ -11,7 +11,7 @@
     $env:EDT_PATH_SCOPE = 'Process'
     $script:PrevShimDir = $env:EDT_SHIM_DIR
     $env:EDT_SHIM_DIR = Join-Path $script:TestCfg.Root 'shim'
-    Import-Module (Get-EdtWtTestModulePath) -Force -DisableNameChecking
+    Import-EdtWtTestModule
 
     function script:New-ShimFiles {
         $d = $env:EDT_SHIM_DIR
@@ -27,14 +27,20 @@
         $link
     }
 
+    $script:DevTemplate = $null
     function script:New-DevInstall {
         # Клон разработчика: <клон>\src\EdtWorktree, ссылка ведёт на него.
-        $repo = (New-EdtWtTestRepo -Root $script:TestCfg.Root -Name ('dev_' + [guid]::NewGuid().ToString('N'))).RepoPath
+        if (-not $script:DevTemplate) {
+            $tpl = New-EdtWtTestRepo -Root $script:TestCfg.Root -Name '_dev_tpl'
+            $tplSrc = Join-Path $tpl.RepoPath 'src\EdtWorktree'
+            New-Item -ItemType Directory -Path $tplSrc -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $tplSrc 'EdtWorktree.psd1') -Value '@{}'
+            git -C $tpl.RepoPath add -A | Out-Null
+            git -C $tpl.RepoPath -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q -m 'src' | Out-Null
+            $script:DevTemplate = $tpl
+        }
+        $repo = (Copy-EdtWtTestRepo -Template $script:DevTemplate -Root $script:TestCfg.Root -Name ('dev_' + [guid]::NewGuid().ToString('N'))).RepoPath
         $src = Join-Path $repo 'src\EdtWorktree'
-        New-Item -ItemType Directory -Path $src -Force | Out-Null
-        Set-Content -LiteralPath (Join-Path $src 'EdtWorktree.psd1') -Value '@{}'
-        git -C $repo add -A | Out-Null
-        git -C $repo -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q -m 'src' | Out-Null
         [pscustomobject]@{ Clone = $repo; Link = New-LinkTo $src }
     }
 

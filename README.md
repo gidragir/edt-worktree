@@ -4,13 +4,13 @@
 каталог worktree и своя рабочая область EDT. Область клонируется из заранее
 прогретого эталона, поэтому EDT не строит индексы заново при каждой задаче.
 
-Шаблоны вызовов: [COMMANDS.md](docs/COMMANDS.md). Справка в консоли: `edt help`,
-`Get-Help Invoke-EdtCommand -Full`.
+Шаблоны вызовов: [COMMANDS.md](docs/COMMANDS.md). Архитектура: [architecture.md](docs/architecture.md).
+Справка в консоли: `edt help`, `Get-Help Invoke-EdtCommand -Full`.
 
 ## Требования
 
 - Windows 10/11, права администратора не нужны.
-- PowerShell 7+ (`winget install Microsoft.PowerShell`).
+- PowerShell 7.4+ (`winget install Microsoft.PowerShell`).
 - git в PATH (`winget install Git.Git`).
 - 1C:EDT (`1cedtcli.exe` и `1cedt.exe`).
 - JDK 17+ с JavaFX для запуска IDE: полная сборка (Azul Zulu FX, Axiom JDK Full,
@@ -20,7 +20,7 @@
 
 ## Установка
 
-Основной способ - PowerShell Gallery (PowerShell 7):
+Основной способ - PowerShell Gallery (PowerShell 7.4+):
 
 ```powershell
 Install-PSResource EdtWorktree
@@ -112,30 +112,38 @@ edt open my-project TASK-123    # worktree feature/TASK-123, рабочая об
 | Команда | Что делает |
 |---|---|
 | `edt setup` | Мастер: три каталога, найденный EDT, регистрация клонов. Ключи `-ReposRoot`, `-WorktreesRoot`, `-WorkspacesRoot`, `-NoProjects` |
-| `edt project list` | Проекты: эталонная ветка, текущая ветка клона, рабочие/найденные расширения, есть ли эталон |
+| `edt project list` | Проекты: эталонная ветка, путь к конфигурации, рабочие расширения, путь к клону. Поддерживает `-Json` |
 | `edt project add [имя]` | Зарегистрировать клон. Без диалога: `-Extensions all\|none\|<имена>`, `-RefBranch`, `-CfProject` |
 | `edt project ext <проект> [+имя] [-имя]` | Рабочие расширения: без правок - список с отметками, с правками - без диалога |
 | `edt project set <проект> -RefBranch <ветка> \| -CfProject <путь> \| -McpName <имя>` | Редкие правки проекта |
 | `edt project remove <проект>` | Убрать проект из конфига; файлы не трогаются |
 | `edt warmup [проект]` | Подтянуть `ref_branch` клона и собрать эталон: конфигурация + рабочие расширения, `build`, `validate`. Прежний эталон заменяется только полностью собранным. Ключ `-SkipGit` |
 | `edt open [проект ветка]` | Worktree (создаётся при необходимости), рабочая область из эталона, IDE. Ключи `-NoGui`, `-Refresh`, `-McpPort`, `-Wait`, `-Timeout` (см. «MCP-серверы EDT») |
-| `edt new [проект] <ветка>` | Только git worktree ветки, без области и IDE: файлы копируются из клона вместе с датами, и `edt open` не выравнивает их заново; выводит путь. Ключ `-Base <ссылка>` |
+| `edt new [проект] <ветка>` | Создать git worktree ветки (файлы копируются из клона с датами) и открыть область; с `-NoGui` или `-NoOpen` только создаёт worktree и выводит путь. Ключ `-Base <ссылка>` |
 | `edt add <расширения>` | Подключить расширения к области текущего worktree; IDE перезапускается |
-| `edt remove [проект] [ветка]` | Удалить рабочую область и git worktree (с подтверждением) |
-| `edt status [проект]` | Области, блокировки и занявшие их процессы |
+| `edt remove [проект] [ветка]` | Удалить рабочую область и git worktree (с подтверждением; при наличии правок или недостижимых коммитов нужен `-DiscardChanges`) |
+| `edt status [проект]` | Области, блокировки и занявшие их процессы. Поддерживает `-Json` |
 | `edt mcp [list] [проект] [-Json]` | Порт, URL и состояние MCP-сервера каждой области |
 | `edt mcp sync [-Path <каталог>] [-As <имя>]` | Записать адреса MCP областей этого каталога в `.mcp.json` |
 | `edt update [проекты]` | Подтянуть `ref_branch` в клонах и пересобрать отставшие эталоны; для расписания. Ключ `-SkipGit` (пересобрать все) |
 | `edt vr <аргументы vrunner>` | vrunner с рабочей областью текущего worktree |
-| `edt doctor` | Проверка окружения и проектов; у каждой проблемы - команда исправления |
-| `edt config [show\|path\|set <ключ> <значение>]` | Показать настройки, путь к файлу, изменить ключ |
+| `edt doctor` | Проверка окружения и проектов; у каждой проблемы - команда исправления. Поддерживает `-Json` |
+| `edt config [get\|path\|set <ключ> <значение>]` | Показать настройки (`get` / алиас `show`, поддерживает `-Json`), путь к файлу, изменить ключ |
 | `edt self-update` | Обновить модуль способом, подходящим виду установки (см. «Обновление и удаление») |
 | `edt uninstall [-Purge]` | Удалить модуль и shim |
 
-Ключи пишутся как `-NoGui` или `--no-gui`. Изменяющие команды понимают `-WhatIf`
-(`--dry-run`) и `-Yes` (без вопросов). Коды возврата `src\EdtWorktree\bin\edt.ps1`: 0 успех,
-1 сбой (у `doctor` - найдена ошибка), 2 ошибка вызова; для `vr` код vrunner
-отдаётся как есть.
+Ключи пишутся как `-NoGui` или `--no-gui` (или `--nogui`). Изменяющие команды
+понимают `-WhatIf` (`--dry-run`) и `-Yes` (`-y`, без вопросов). Для `status`,
+`mcp`, `project list`, `config` и `doctor` доступен глобальный ключ `--json` /
+`-Json` (в том числе перед подкомандой: `edt --json status`): в `stdout` идёт
+валидный JSON, а служебные сообщения перенаправляются в `stderr`.
+
+При `CI=true` (или перенаправленном вводе) включается неинтерактивный режим:
+команды не ждут ввода и без `-Yes` завершаются ошибкой с подсказкой повторить с
+`-Yes`. Коды возврата `src\EdtWorktree\bin\edt.ps1`: `0` — успех, `1` — сбой
+выполнения (у `doctor` — найдена ошибка `Fail`), `2` — ошибка вызова
+(`[EdtUsageException]`: неизвестная команда, неверный ключ или аргументы); для
+`vr` код vrunner отдаётся как есть.
 
 ### Ветки и каталоги
 
@@ -143,7 +151,8 @@ edt open my-project TASK-123    # worktree feature/TASK-123, рабочая об
   получает префикс `git.branch_prefix`. Полное имя (`bugfix/x`) берётся как есть.
 - Если worktree ветки уже есть - используется он. Иначе: локальная ветка, затем
   ветка на `git.remote` (с отслеживанием), иначе новая ветка от
-  `<remote>/<ref_branch>`.
+  `<remote>/<ref_branch>`. При сбое `git fetch` (офлайн) создание `worktree`
+  продолжается по локальным данным с предупреждением и указанием коммита базы.
 - Worktree: `<worktrees_root>\<проект>\<ветка, / заменён на ->`.
 - Рабочая область: `<workspaces_root>\<проект>\<ветка, / заменён на ->`.
 - Эталон: `<workspaces_root>\<проект>\_reference`. Новый эталон собирается рядом, в
@@ -155,17 +164,19 @@ edt open my-project TASK-123    # worktree feature/TASK-123, рабочая об
 - Рядом лежит `.edtwt-source-times.tsv`: даты файлов, из которых собран эталон.
   При создании рабочей области (и при `-Refresh`) `edt open` ставит эти даты файлам
   worktree, совпадающим с эталоном: EDT судит об изменениях по дате и иначе заново
-  сверял бы все файлы. Изменённые и новые файлы не трогаются. Эталон прежней версии
-  модуля этого файла не имеет: пересоберите его, `edt warmup <проект>`.
+  сверял бы все файлы. Изменённые и новые файлы не трогаются. Эталон без этого
+  файла вызывает предупреждение о необходимости пересборки (`edt warmup <проект>`).
   Файл с уже верной датой пропускается.
 
 ### `edt new` и быстрое создание worktree
 
 `edt new [проект] <ветка>` создаёт обычный git worktree (ветка = worktree, общая
-база git) и выводит его путь. Без проекта берётся проект текущего каталога (клон
-или worktree). `edt open <проект> <ветка>` создаёт недостающий worktree так же.
-`-Base <ссылка>` задаёт, от чего создать новую ветку (по умолчанию
-`<remote>/<ref_branch>`); для существующей ветки он не применяется.
+база git), выводит его путь и при отсутствии `-NoGui`/`-NoOpen` открывает
+рабочую область (с `-NoGui` или `-NoOpen` создаёт только worktree). Без проекта
+берётся проект текущего каталога (клон или worktree). `edt open <проект> <ветка>`
+создаёт недостающий worktree так же. `-Base <ссылка>` задаёт, от чего создать
+новую ветку (по умолчанию `<remote>/<ref_branch>`); для существующей ветки он не
+применяется.
 
 Вместо `git worktree add`, который заново распаковывает все файлы и даёт им новые
 даты, модуль создаёт worktree с `--no-checkout`, копирует в него индекс и
@@ -206,11 +217,9 @@ edt mcp sync                                       # адреса - в .mcp.json
   IDE или истёкший срок - ошибка (код 1), IDE при этом не закрывается. Открытую
   область `-Wait` только ждёт; `-Refresh -Wait` при открытой IDE закрывает её и
   пересобирает область. С `-NoGui` несовместим.
-- `edt mcp [проект]` показывает области с заданным портом или запущенной IDE.
-  Состояния: `ready`, `loading`, `no-mcp` (IDE запущена, порт не слушается),
-  `conflict` (порт слушает другой процесс), `unknown` (MCP не ответил или требует
-  токен), `closed`. `-Json` печатает только JSON-массив, `[]` без областей.
-  С `-Json` проверяйте код возврата: текст ошибки тоже идёт в stdout.
+- `edt mcp [list] [проект]` показывает области с заданным портом или запущенной
+  IDE (`listening`, `no-mcp`, `closed` и др.). `-Json` печатает только JSON-массив,
+  `[]` без областей, а служебные сообщения уводит в `stderr`.
 - `edt mcp sync` берёт области, чей worktree равен каталогу `-Path` (по умолчанию
   текущему) или лежит в нём. Имя сервера - `edt-<проект>` или заданное
   `edt project set <проект> -McpName <имя>`; `-As <имя>` задаёт имя явно, когда
@@ -338,12 +347,19 @@ edt mcp sync                                       # адреса - в .mcp.json
   Ссылка модуля `Documents\PowerShell\Modules\EdtWorktree` будет указывать на
   `src\EdtWorktree` клона, shim ставится как обычно. Если модуль уже установлен
   из Gallery или zip, сначала `edt uninstall`.
-- Проверки перед коммитом: `pwsh -NoProfile -File scripts/Invoke-EdtWtChecks.ps1`
-  (Pester 5 и PSScriptAnalyzer). Нужен Pester 5:
-  `Install-Module Pester -MinimumVersion 5 -Scope CurrentUser -Force -SkipPublisherCheck`.
-- Сборка: `pwsh -NoProfile -File scripts/build.ps1` собирает однофайловый модуль
-  `out/EdtWorktree/<версия>/`, `out/EdtWorktree.zip` и `out/install.ps1`. Проверки
-  над собранным модулем:
+- Инструменты разработки (pinned `Pester` и `PSScriptAnalyzer` в `.tools/Modules`):
+  `mise run setup` (или `pwsh -NoProfile -File scripts/Install-EdtWtDevTools.ps1`).
+  Для git-хуков (`pre-commit`: проверка BOM + PSScriptAnalyzer; `pre-push`: быстрые
+  тесты) настроен `lefthook.yml`.
+- Проверки перед коммитом:
+  - `mise run check:fast` — быстрый прогон без тега `Slow` + PSScriptAnalyzer;
+  - `mise run check` (или `pwsh -NoProfile -File scripts/Invoke-EdtWtChecks.ps1`) —
+    полный параллельный прогон Pester 6 и PSScriptAnalyzer;
+  - `mise run coverage` — покрытие кода по `src/EdtWorktree`;
+  - `mise run bench` — замер холодного старта `pwsh`, импорта модуля и команд `edt`.
+- Сборка: `mise run build` (или `pwsh -NoProfile -File scripts/build.ps1`)
+  собирает однофайловый модуль `out/EdtWorktree/<версия>/`, `out/EdtWorktree.zip`
+  и `out/install.ps1`. Проверки над собранным модулем:
   `pwsh -NoProfile -File scripts/Invoke-EdtWtChecks.ps1 -SkipAnalyzer -ModulePath out/EdtWorktree/<версия>/EdtWorktree.psd1`.
 - Тесты не трогают реальный конфиг, PATH, shim и `Documents\PowerShell\Modules`:
   `EDT_CONFIG_PATH`, `EDT_MODULES_DIR`, `EDT_SHIM_DIR`, `EDT_PATH_SCOPE=Process`
@@ -352,48 +368,47 @@ edt mcp sync                                       # адреса - в .mcp.json
 - Выпуск делает только CI. В `CHANGELOG.md` раздел `[Unreleased]` переименовывается
   в `## [<версия>] - <дата>`, `ModuleVersion` в манифесте поднимается, затем
   ставится тег `vX.Y.Z` (совпадающий с `ModuleVersion`) и пушится.
-  `.github/workflows/release.yml` прогоняет проверки, собирает выпуск с
-  `build.ps1 -Release`, публикует модуль в PowerShell Gallery
+  `.github/workflows/release.yml` прогоняет проверки (`mise run check`), собирает
+  выпуск с `build.ps1 -Release`, публикует модуль в PowerShell Gallery
   (`Publish-PSResource`) и только потом создаёт GitHub Release с
   `EdtWorktree.zip` и `install.ps1`. Нужен секрет репозитория
   `PSGALLERY_API_KEY` (ключ PowerShell Gallery с правом публикации
   `EdtWorktree`). Публикация в Gallery необратима: версию нельзя ни заменить, ни
   вернуть, только выпустить следующую.
-- Правила для кода (кодировка UTF-8 с BOM, git только через `Invoke-EdtWtGit`,
-  кавычки в `Start-Process`, формат `.location`) - в [AGENTS.md](AGENTS.md).
-- Новая подкоманда добавляется в: `ValidateSet` в `Invoke-EdtCommand`, `$known` в
-  `src/EdtWorktree/bin/edt.ps1`, `Completers`, `Show-EdtWtUsage`, README, COMMANDS.md и
-  `Tests/Contract.Tests.ps1`. Новая публичная функция - ещё и в
-  `FunctionsToExport` в `src/EdtWorktree/EdtWorktree.psd1`.
+- Правила для кода (PowerShell 7.4+, кодировка UTF-8 с BOM, git только через
+  `Invoke-EdtWtGit`, кавычки в `Start-Process`, формат `.location`) - в [AGENTS.md](AGENTS.md).
+- Новая подкоманда добавляется в `Get-EdtWtCommandTable`
+  (`src/EdtWorktree/Cli/CommandTable.ps1`), обработчик в `src/EdtWorktree/Commands/`,
+  диспетчер `src/EdtWorktree/Public/Invoke-EdtCommand.ps1`, README, COMMANDS.md и тесты.
 
 ### Карта файлов
 
+- `mise.toml`, `lefthook.yml`, `PSScriptAnalyzerSettings.psd1`, `.editorconfig` -
+  тулинг, хуки и правила статического анализа под PowerShell 7.4.
 - `scripts/install.ps1` - установщик (самодостаточный, работает под `irm | iex`; в выпуск попадает как `install.ps1`).
-- `scripts/build.ps1` - сборка выпуска; `scripts/Invoke-EdtWtChecks.ps1` - тесты и анализатор.
+- `scripts/build.ps1` - сборка выпуска; `scripts/Invoke-EdtWtChecks.ps1` - параллельный
+  раннер тестов и анализатор; `scripts/Install-EdtWtDevTools.ps1` и `scripts/tools.psd1` -
+  установка pinned-версий инструментов; `scripts/Invoke-EdtWtBench.ps1` - бенчмарк старта.
 - `.github/workflows/` - `checks.yml` (проверки) и `release.yml` (выпуск по тегу).
-- `src/EdtWorktree/EdtWorktree.psd1` - манифест; `EdtWorktree.psm1` - загрузка
-  файлов Private, Public, Completers (в выпуске склеиваются в один `psm1`); алиас `edt`;
-  `EdtWorktree.format.ps1xml` - табличные виды.
-- В `src/EdtWorktree/` одна функция - один файл, имя файла совпадает с именем функции.
-- `src/EdtWorktree/Public/` - экспортируемые команды: `Invoke-EdtCommand` (диспетчер
-  подкоманд), `Invoke-EdtWorktreeOpen`, `Invoke-EdtWorktreeWarmup`,
-  `Invoke-EdtWorktreeAdd`, `Invoke-EdtWorktreeClean`, `Get-EdtWorktreeList`,
-  `Update-EdtWtReference`, `Invoke-EdtSetup`, `Get-EdtConfig`/`Set-EdtConfig`,
-  `Get-EdtProject`/`Add-EdtProject`/`Set-EdtProject`/`Remove-EdtProject`/`Set-EdtProjectExtension`,
-  `Test-EdtEnvironment` (doctor), `Get-EdtMcpEndpoint`/`Sync-EdtMcpConfig`, `Update-EdtSelf`, `Uninstall-EdtWorktree`, `Get-EdtWtContext`.
-- `src/EdtWorktree/Private/` - внутренние функции по областям:
-  - `src/EdtWorktree/Private/Config` - конфиг;
-  - `src/EdtWorktree/Private/Discovery` - проекты в клоне, проект по пути;
-  - `src/EdtWorktree/Private/Eclipse` - `.location` и имена проектов рабочей области;
-  - `src/EdtWorktree/Private/Git` - git (`Invoke-EdtWtGit`), ветки, worktree;
-  - `src/EdtWorktree/Private/Install` - вид установки, shim, ссылка модуля, PATH;
-  - `src/EdtWorktree/Private/Interaction` - диалоги и разбор общих ключей;
-  - `src/EdtWorktree/Private/Mcp` - порт MCP-сервера, его владелец и готовность;
-  - `src/EdtWorktree/Private/Process` - поиск EDT, JVM, запуск GUI, `1cedtcli`, vrunner;
-  - `src/EdtWorktree/Private/Workspace` - рабочие области, настройки IDE, справка.
-- `src/EdtWorktree/Completers/` - автодополнение `edt`.
-- `src/EdtWorktree/bin/edt.ps1`, `src/EdtWorktree/bin/edt.cmd` - вход для любых оболочек и планировщика.
+- `src/EdtWorktree/EdtWorktree.psd1` - манифест (`PowerShellVersion = '7.4'`,
+  единственный экспорт `Invoke-EdtCommand` и алиас `edt`); `EdtWorktree.psm1` -
+  константы и загрузка слоёв `Classes` -> `Services` -> `Commands` -> `Cli` -> `Public`.
+- `src/EdtWorktree/Classes/` - модели, перечисления и типизированные исключения
+  (`Types.ps1`, `Exceptions.ps1`).
+- `src/EdtWorktree/Services/` - доменные сервисы со строгим DAG слоёв
+  (`Common.ps1`, `Interaction.ps1`, `Git.ps1`, `Config.ps1`, `Eclipse.ps1`,
+  `Edt.ps1`, `Project.ps1`, `Workspace.ps1`, `Mcp.ps1`, `Install.ps1`).
+- `src/EdtWorktree/Commands/` - оркестрация сценариев (`Worktree.ps1`,
+  `Warmup.ps1`, `Project.ps1`, `Config.ps1`, `Mcp.ps1`, `Vrunner.ps1`, `Self.ps1`).
+- `src/EdtWorktree/Cli/` - таблица команд, парсер флагов, вывод/JSON, справка и
+  автодополнение (`CommandTable.ps1`, `Parser.ps1`, `Output.ps1`, `Help.ps1`, `Completers.ps1`).
+- `src/EdtWorktree/Public/Invoke-EdtCommand.ps1` - единственная экспортируемая
+  функция и диспетчер команд `edt`.
+- `src/EdtWorktree/bin/edt.ps1`, `src/EdtWorktree/bin/edt.cmd` - вход для любых
+  оболочек и планировщика с маппингом кодов возврата (`0`/`1`/`2`).
 - `src/EdtWorktree/bin/shim/` - шаблон постоянного shim (`edt.cmd` и запускатель `edt.ps1`),
   который `edt setup` и установщик копируют в `%LOCALAPPDATA%\Programs\EdtWorktree\bin`.
-- `Tests/` - Pester 5 (`TestHelpers.ps1` - общие помощники).
-- `docs/` - `COMMANDS.md` (справочник команд), `superpowers/` (спецификации и планы).
+- `Tests/` - Pester 6 (`TestHelpers.ps1` - общие помощники, `Layout.Tests.ps1` -
+  AST-проверка DAG слоёв, единственных владельцев, BOM и мёртвого кода).
+- `docs/` - `COMMANDS.md` (справочник команд), `architecture.md` (архитектура и
+  метрики), `1cedtcli.md`, `evolve.md`, `superpowers/` (спецификации и планы).

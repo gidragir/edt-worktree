@@ -45,7 +45,7 @@ param(
     [switch]$Fast,
     [switch]$Coverage,
     [switch]$Sequential,
-    [int]$ThrottleLimit = [Math]::Max(2, [Math]::Min([Environment]::ProcessorCount, 8))
+    [int]$ThrottleLimit = [Math]::Max(2, [Math]::Min([Environment]::ProcessorCount, 4))
 )
 
 Set-StrictMode -Version Latest
@@ -159,19 +159,70 @@ $testFiles = @(
         Sort-Object Name
 )
 
+# В режиме -Fast пропускаем файлы, где все Describe помечены -Tag 'Slow',
+# чтобы не тратить время на их discovery и загрузку.
+if ($Fast) {
+    $testFiles = @($testFiles | Where-Object {
+        $text = [IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8)
+        $describes = [regex]::Matches($text, "(?m)^[ \t]*Describe[ \t]+[^\r\n]+")
+        if ($describes.Count -eq 0) { return $true }
+        $hasFast = $false
+        foreach ($m in $describes) {
+            if ($m.Value -notmatch "-Tag\s+['""]?Slow['""]?") {
+                $hasFast = $true
+                break
+            }
+        }
+        return $hasFast
+    })
+}
+
 $wallSw = [System.Diagnostics.Stopwatch]::StartNew()
 $totalPassed = 0
 $totalFailed = 0
 $totalSkipped = 0
 
 if (-not $Sequential -and -not $Coverage) {
+    $workerCount = [Math]::Max(1, [Math]::Min($ThrottleLimit, $testFiles.Count))
     $modeLabel = if ($Fast) { ' [Fast]' } else { '' }
-    Write-Host "==> Pester (parallel, throttle=$ThrottleLimit, files=$($testFiles.Count))$modeLabel" -ForegroundColor Cyan
+    Write-Host "==> Pester (parallel, workers=$workerCount, files=$($testFiles.Count))$modeLabel" -ForegroundColor Cyan
+
+    # Балансировка файлов по весу (самые тяжёлые первыми, змейкой по бакетам),
+    # чтобы 4 процесса pwsh загрузили Pester и модуль по одному разу вместо 30 спавнов.
+    $weightMap = @{
+        'FastWorktree.Tests.ps1'     = 100
+        'FastWorktree.Cli.Tests.ps1' = 95
+        'Mcp.Integration.Tests.ps1'  = 80
+        'Cli.Integration.Tests.ps1'  = 75
+        'Install.Tests.ps1'          = 60
+        'Warmup.Tests.ps1'           = 55
+        'Remove.Tests.ps1'           = 50
+        'Update.Tests.ps1'           = 45
+        'Context.Tests.ps1'          = 40
+        'Doctor.Tests.ps1'           = 35
+        'Mcp.Unit.Tests.ps1'         = 30
+        'Dispatcher.Tests.ps1'       = 28
+        'Build.Tests.ps1'            = 25
+        'SourceTimes.Tests.ps1'      = 22
+        'ProjectCommands.Tests.ps1'  = 20
+        'Jvm.Tests.ps1'              = 18
+    }
+    $sortedFiles = @($testFiles | Sort-Object @{ Expression = { $weightMap.ContainsKey($_.Name) ? $weightMap[$_.Name] : 10 }; Descending = $true }, Name)
+    $buckets = @(for ($i = 0; $i -lt $workerCount; $i++) { ,([System.Collections.Generic.List[string]]::new()) })
+    $bucketWeights = [int[]]::new($workerCount)
+    foreach ($f in $sortedFiles) {
+        $minIdx = 0
+        for ($i = 1; $i -lt $workerCount; $i++) {
+            if ($bucketWeights[$i] -lt $bucketWeights[$minIdx]) { $minIdx = $i }
+        }
+        $buckets[$minIdx].Add($f.FullName)
+        $bucketWeights[$minIdx] += ($weightMap.ContainsKey($f.Name) ? $weightMap[$f.Name] : 10)
+    }
 
     $pwshExe = (Get-Process -Id $PID).Path
     $workerScript = @'
 param(
-    [string]$TestFile,
+    [string]$FilesListPath,
     [string]$PesterPsd1,
     [string]$ToolsModules,
     [string]$ResultJsonPath,
@@ -182,11 +233,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$sw = [System.Diagnostics.Stopwatch]::StartNew()
-$errors = [System.Collections.Generic.List[string]]::new()
-$passed = 0
-$failedCount = 0
-$skipped = 0
+$filePaths = @([IO.File]::ReadAllLines($FilesListPath, [Text.Encoding]::UTF8) | Where-Object { $_ })
+$results = [System.Collections.Generic.List[object]]::new()
 
 try {
     if ($GitDir -and -not (Get-Command 'git' -ErrorAction SilentlyContinue)) {
@@ -199,91 +247,113 @@ try {
 
     Import-Module -Name $PesterPsd1 -Force
 
-    $cfg = New-PesterConfiguration
-    $cfg.Run.Path = $TestFile
-    $cfg.Run.PassThru = $true
-    $cfg.Output.Verbosity = 'None'
-    if ($FastFlag -eq '1') {
-        $cfg.Filter.ExcludeTag = @('Slow')
-    }
-
-    $res = Invoke-Pester -Configuration $cfg
-    $passed = [int]$res.PassedCount
-    $failedCount = [int]$res.FailedCount
-    $skipped = [int]$res.SkippedCount
-
-    foreach ($f in @($res.Failed)) {
-        $testName = if ($f.PSObject.Properties['ExpandedPath'] -and $f.ExpandedPath) {
-            $f.ExpandedPath
-        } elseif ($f.PSObject.Properties['Name'] -and $f.Name) {
-            $f.Name
-        } else {
-            '<unknown>'
-        }
-        $msg = ''
-        $line = ''
-        if ($f.PSObject.Properties['ErrorRecord'] -and $f.ErrorRecord) {
-            $er = if ($f.ErrorRecord -is [array]) { $f.ErrorRecord[0] } else { $f.ErrorRecord }
-            if ($er.Exception) { $msg = $er.Exception.Message }
-            if ($er.InvocationInfo -and $er.InvocationInfo.ScriptLineNumber) {
-                $line = " (строка $($er.InvocationInfo.ScriptLineNumber))"
+    foreach ($testFile in $filePaths) {
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $errors = [System.Collections.Generic.List[string]]::new()
+        $passed = 0
+        $failedCount = 0
+        $skipped = 0
+        try {
+            $cfg = New-PesterConfiguration
+            $cfg.Run.Path = $testFile
+            $cfg.Run.PassThru = $true
+            $cfg.Output.Verbosity = 'None'
+            if ($FastFlag -eq '1') {
+                $cfg.Filter.ExcludeTag = @('Slow')
             }
-        }
-        $errors.Add("${testName}${line}: $msg")
-    }
 
-    foreach ($propName in 'FailedContainers', 'FailedBlocks') {
-        if ($res.PSObject.Properties[$propName]) {
-            foreach ($item in @($res.$propName)) {
-                $name = if ($item.PSObject.Properties['Name'] -and $item.Name) { $item.Name } else { $propName }
+            $res = Invoke-Pester -Configuration $cfg
+            $passed = [int]$res.PassedCount
+            $failedCount = [int]$res.FailedCount
+            $skipped = [int]$res.SkippedCount
+
+            foreach ($f in @($res.Failed)) {
+                $testName = if ($f.PSObject.Properties['ExpandedPath'] -and $f.ExpandedPath) {
+                    $f.ExpandedPath
+                } elseif ($f.PSObject.Properties['Name'] -and $f.Name) {
+                    $f.Name
+                } else {
+                    '<unknown>'
+                }
                 $msg = ''
                 $line = ''
-                if ($item.PSObject.Properties['ErrorRecord'] -and $item.ErrorRecord) {
-                    $er = if ($item.ErrorRecord -is [array]) { $item.ErrorRecord[0] } else { $item.ErrorRecord }
+                if ($f.PSObject.Properties['ErrorRecord'] -and $f.ErrorRecord) {
+                    $er = if ($f.ErrorRecord -is [array]) { $f.ErrorRecord[0] } else { $f.ErrorRecord }
                     if ($er.Exception) { $msg = $er.Exception.Message }
                     if ($er.InvocationInfo -and $er.InvocationInfo.ScriptLineNumber) {
                         $line = " (строка $($er.InvocationInfo.ScriptLineNumber))"
                     }
                 }
-                $errors.Add("[${propName}] ${name}${line}: $msg")
-                if ($failedCount -eq 0) { $failedCount = 1 }
+                $errors.Add("${testName}${line}: $msg")
             }
+
+            foreach ($propName in 'FailedContainers', 'FailedBlocks') {
+                if ($res.PSObject.Properties[$propName]) {
+                    foreach ($item in @($res.$propName)) {
+                        $name = if ($item.PSObject.Properties['Name'] -and $item.Name) { $item.Name } else { $propName }
+                        $msg = ''
+                        $line = ''
+                        if ($item.PSObject.Properties['ErrorRecord'] -and $item.ErrorRecord) {
+                            $er = if ($item.ErrorRecord -is [array]) { $item.ErrorRecord[0] } else { $item.ErrorRecord }
+                            if ($er.Exception) { $msg = $er.Exception.Message }
+                            if ($er.InvocationInfo -and $er.InvocationInfo.ScriptLineNumber) {
+                                $line = " (строка $($er.InvocationInfo.ScriptLineNumber))"
+                            }
+                        }
+                        $errors.Add("[${propName}] ${name}${line}: $msg")
+                        if ($failedCount -eq 0) { $failedCount = 1 }
+                    }
+                }
+            }
+        } catch {
+            $failedCount = [Math]::Max(1, $failedCount)
+            $errors.Add("Ошибка запуска $(Split-Path -Leaf $testFile): $($_.Exception.Message)")
+        } finally {
+            $sw.Stop()
         }
+
+        $results.Add([PSCustomObject]@{
+            File       = (Split-Path -Leaf $testFile)
+            Passed     = $passed
+            Failed     = $failedCount
+            Skipped    = $skipped
+            DurationMs = [int]$sw.ElapsedMilliseconds
+            Errors     = @($errors)
+        })
     }
 } catch {
-    $failedCount = [Math]::Max(1, $failedCount)
-    $errors.Add("Ошибка запуска $(Split-Path -Leaf $TestFile): $($_.Exception.Message)")
-} finally {
-    $sw.Stop()
+    $results.Add([PSCustomObject]@{
+        File       = '<worker>'
+        Passed     = 0
+        Failed     = 1
+        Skipped    = 0
+        DurationMs = 0
+        Errors     = @("Ошибка воркера: $($_.Exception.Message)")
+    })
 }
 
-$payload = [PSCustomObject]@{
-    File       = (Split-Path -Leaf $TestFile)
-    Passed     = $passed
-    Failed     = $failedCount
-    Skipped    = $skipped
-    DurationMs = [int]$sw.ElapsedMilliseconds
-    Errors     = @($errors)
-}
-[IO.File]::WriteAllText($ResultJsonPath, ($payload | ConvertTo-Json -Depth 4 -Compress), [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($ResultJsonPath, (ConvertTo-Json -InputObject @($results) -Depth 4 -Compress), [Text.UTF8Encoding]::new($false))
 '@
     $workerScriptPath = Join-Path ([IO.Path]::GetTempPath()) ('edtwt-worker-' + [guid]::NewGuid().ToString('N') + '.ps1')
     [IO.File]::WriteAllText($workerScriptPath, $workerScript, [Text.UTF8Encoding]::new($true))
 
     try {
-        $workerResults = @($testFiles | ForEach-Object -ThrottleLimit $ThrottleLimit -Parallel {
+        $bucketItems = for ($i = 0; $i -lt $workerCount; $i++) {
+            [PSCustomObject]@{ Id = $i; Files = @($buckets[$i]) }
+        }
+        $workerResults = @($bucketItems | ForEach-Object -ThrottleLimit $workerCount -Parallel {
             Set-StrictMode -Version Latest
             $ErrorActionPreference = 'Stop'
 
-            $file = $_
+            $bucket = $_
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
             $workerTemp = Join-Path ([IO.Path]::GetTempPath()) ('edtwt-test-' + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $workerTemp -Force | Out-Null
+            $filesListPath = Join-Path $workerTemp 'files.txt'
             $resultJsonPath = Join-Path $workerTemp 'result.json'
+            [IO.File]::WriteAllLines($filesListPath, [string[]]$bucket.Files, [Text.UTF8Encoding]::new($false))
 
             try {
-                # Изолированный дочерний процесс: runspaces делят $env: родителя,
-                # поэтому параллельные воркеры иначе затирают друг другу EDT_CONFIG_PATH.
                 $psi = [System.Diagnostics.ProcessStartInfo]::new()
                 $psi.FileName = $using:pwshExe
                 $psi.UseShellExecute = $false
@@ -295,7 +365,7 @@ $payload = [PSCustomObject]@{
 
                 $argList = @(
                     '-NoProfile', '-NonInteractive', '-File', $using:workerScriptPath,
-                    '-TestFile', $file.FullName,
+                    '-FilesListPath', $filesListPath,
                     '-PesterPsd1', $using:pesterPsd1,
                     '-ToolsModules', $using:toolsModules,
                     '-ResultJsonPath', $resultJsonPath,
@@ -321,36 +391,39 @@ $payload = [PSCustomObject]@{
                 $stderrText = $stderrTask.GetAwaiter().GetResult()
 
                 if (Test-Path -LiteralPath $resultJsonPath) {
-                    $parsed = [IO.File]::ReadAllText($resultJsonPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-                    return [PSCustomObject]@{
-                        File       = [string]$parsed.File
-                        Passed     = [int]$parsed.Passed
-                        Failed     = [int]$parsed.Failed
-                        Skipped    = [int]$parsed.Skipped
-                        DurationMs = [int]$parsed.DurationMs
-                        Errors     = @($parsed.Errors)
+                    $parsed = @([IO.File]::ReadAllText($resultJsonPath, [Text.Encoding]::UTF8) | ConvertFrom-Json)
+                    foreach ($item in $parsed) {
+                        [PSCustomObject]@{
+                            File       = [string]$item.File
+                            Passed     = [int]$item.Passed
+                            Failed     = [int]$item.Failed
+                            Skipped    = [int]$item.Skipped
+                            DurationMs = [int]$item.DurationMs
+                            Errors     = @($item.Errors)
+                        }
                     }
+                    return
                 }
 
                 $sw.Stop()
                 $errDetail = if ($stderrText) { $stderrText.Trim() } else { "exit code $($proc.ExitCode)" }
-                return [PSCustomObject]@{
-                    File       = $file.Name
+                [PSCustomObject]@{
+                    File       = "worker-$($bucket.Id)"
                     Passed     = 0
                     Failed     = 1
                     Skipped    = 0
                     DurationMs = [int]$sw.ElapsedMilliseconds
-                    Errors     = @("Воркер $($file.Name) завершился без отчёта: $errDetail")
+                    Errors     = @("Воркер $($bucket.Id) завершился без отчёта: $errDetail")
                 }
             } catch {
                 $sw.Stop()
-                return [PSCustomObject]@{
-                    File       = $file.Name
+                [PSCustomObject]@{
+                    File       = "worker-$($bucket.Id)"
                     Passed     = 0
                     Failed     = 1
                     Skipped    = 0
                     DurationMs = [int]$sw.ElapsedMilliseconds
-                    Errors     = @("Ошибка запуска воркера $($file.Name): $($_.Exception.Message)")
+                    Errors     = @("Ошибка запуска воркера $($bucket.Id): $($_.Exception.Message)")
                 }
             } finally {
                 if (Test-Path -LiteralPath $workerTemp) {
