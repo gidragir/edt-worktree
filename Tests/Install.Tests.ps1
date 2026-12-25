@@ -394,23 +394,20 @@ Describe 'Install-EdtWorktree -Dev' -Tag 'Slow' {
         New-Item -ItemType Junction -Path (Join-Path $mods 'EdtWorktree') -Target $clone | Out-Null
         $cloneBin = Join-Path $clone 'bin'
 
-        $prevEnc = [Console]::OutputEncoding
-        try {
-            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-            $out = & $script:Pwsh -NoProfile -Command {
-                param($Installer, $Mods, $CloneBin)
-                [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-                $env:EDT_INSTALL_NO_AUTORUN = '1'
-                $env:Path = 'C:\edtwt-test-a;' + $CloneBin
-                . $Installer
-                Install-EdtWorktree -Dev -ModulesDir $Mods -NoSetup -NoPath 6>&1 | Out-String
-                'PATH=' + $env:Path
-                'TARGET=' + [string](Get-Item -LiteralPath (Join-Path $Mods 'EdtWorktree') -Force).Target
-            } -args (Join-Path $clone 'scripts\install.ps1'), $mods, $cloneBin
-        } finally {
-            [Console]::OutputEncoding = $prevEnc
-        }
-        $text = $out -join "`n"
+        $outFile = Join-Path $script:case 'dev-out.txt'
+        & $script:Pwsh -NoProfile -NonInteractive -Command {
+            param($Installer, $Mods, $CloneBin, $OutFile)
+            $env:EDT_INSTALL_NO_AUTORUN = '1'
+            $env:Path = 'C:\edtwt-test-a;' + $CloneBin
+            . $Installer
+            $lines = @(
+                (Install-EdtWorktree -Dev -ModulesDir $Mods -NoSetup -NoPath 6>&1 | Out-String)
+                ('PATH=' + $env:Path)
+                ('TARGET=' + [string](Get-Item -LiteralPath (Join-Path $Mods 'EdtWorktree') -Force).Target)
+            )
+            [IO.File]::WriteAllText($OutFile, ($lines -join "`n"), [Text.UTF8Encoding]::new($false))
+        } -args (Join-Path $clone 'scripts\install.ps1'), $mods, $cloneBin, $outFile
+        $text = [IO.File]::ReadAllText($outFile, [Text.Encoding]::UTF8)
 
         $text | Should -Not -Match 'можно удалить'
         $text | Should -Match 'Старая установка 3\.0 снята'

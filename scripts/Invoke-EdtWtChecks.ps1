@@ -386,7 +386,19 @@ try {
                 $proc = [System.Diagnostics.Process]::Start($psi)
                 $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
                 $stderrTask = $proc.StandardError.ReadToEndAsync()
-                $proc.WaitForExit()
+                if (-not $proc.WaitForExit(180000)) {
+                    try { $proc.Kill($true) } catch { $null = $_ }
+                    $sw.Stop()
+                    [PSCustomObject]@{
+                        File       = "worker-$($bucket.Id)"
+                        Passed     = 0
+                        Failed     = 1
+                        Skipped    = 0
+                        DurationMs = [int]$sw.ElapsedMilliseconds
+                        Errors     = @("Воркер $($bucket.Id) превысил таймаут 180 с (файлы: $(($bucket.Files | ForEach-Object { Split-Path -Leaf $_ }) -join ', '))")
+                    }
+                    return
+                }
                 $null = $stdoutTask.GetAwaiter().GetResult()
                 $stderrText = $stderrTask.GetAwaiter().GetResult()
 
