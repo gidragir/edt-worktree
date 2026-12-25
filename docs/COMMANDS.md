@@ -145,7 +145,7 @@ edt open $project $branch -Refresh -WhatIf
 ```
 
 ## Свой порт MCP
-Порт EDT-MCP записывается в область (auto - свободный из mcp.port_range) и переживает -Refresh
+Порт EDT-MCP записывается в область и переживает -Refresh; auto оставляет прежний, а если он занят другой областью или процессом, берёт свободный из mcp.port_range
 ```snippet-template
 edt open $project $branch -McpPort auto
 ```
@@ -205,7 +205,7 @@ edt mcp list $project -Json
 ```
 
 ## Записать .mcp.json
-Меняет url серверов областей, чей worktree лежит в каталоге; прочее сохраняет, файл под git не трогает
+Меняет url серверов областей, чей worktree лежит в каталоге; прочее, кроме комментариев, сохраняет. Файл под git не трогает; порт, занятый другим процессом или общий у двух областей, - ошибка
 ```snippet-template
 edt mcp sync -Path $path
 ```

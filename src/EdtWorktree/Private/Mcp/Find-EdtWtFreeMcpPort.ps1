@@ -2,8 +2,9 @@
     <#
       Подбирает свободный TCP-порт MCP-сервера в диапазоне start-end (1024..65535).
       Исключает порты, уже записанные в .prefs других рабочих областей
-      <WorkspacesRoot>\<project>\<ws> (кроме ExcludeWorkspace), и проверяет
-      доступность на loopback через TcpListener (или переданный ProbeScript).
+      <WorkspacesRoot>\<project>\<ws> (кроме ExcludeWorkspace), и порты, которые
+      кто-то слушает, и проверяет доступность на loopback через TcpListener (или
+      вместо обеих проверок - переданным ProbeScript).
     #>
     [OutputType([int])]
     param(
@@ -36,8 +37,17 @@
         }
     }
 
+    # Проба на 127.0.0.1 успешна и тогда, когда порт слушают на всех адресах (0.0.0.0, ::),
+    # поэтому занятые порты берутся ещё и из списка слушателей.
+    $listening = [System.Collections.Generic.HashSet[int]]::new()
+    if (-not $ProbeScript) {
+        foreach ($endpoint in [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
+            [void]$listening.Add($endpoint.Port)
+        }
+    }
+
     for ($port = $range.From; $port -le $range.To; $port++) {
-        if ($used.Contains($port)) { continue }
+        if ($used.Contains($port) -or $listening.Contains($port)) { continue }
 
         $isFree = $false
         if ($ProbeScript) {

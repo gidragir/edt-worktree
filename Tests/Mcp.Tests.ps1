@@ -162,6 +162,29 @@ Describe 'Find-EdtWtFreeMcpPort' {
         }
     }
 
+    It 'пропускает порт, который слушают на всех адресах (<Address>)' -TestCases @(
+        @{ Address = '0.0.0.0' }
+        @{ Address = '::' }
+    ) {
+        param($Address)
+        # Проба на 127.0.0.1 такой порт занимает успешно, поэтому одной её мало.
+        $root = Join-Path $TestDrive 'workspaces-any'
+        New-Item -ItemType Directory -Force -Path $root | Out-Null
+        # Не эфемерный порт: у верхней границы диапазон вышел бы за 65535.
+        $listener = $null
+        foreach ($busyPort in 18600..18690) {
+            $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Parse($Address), $busyPort)
+            try { $listener.Start(); break } catch { $listener = $null }
+        }
+        $listener | Should -Not -BeNullOrEmpty
+        try {
+            $port = & $script:Mod { param($r, $rng) Find-EdtWtFreeMcpPort -WorkspacesRoot $r -PortRange $rng } $root "$busyPort-$($busyPort + 5)"
+            $port | Should -BeGreaterThan $busyPort
+        } finally {
+            $listener.Stop()
+        }
+    }
+
     It 'бросает ошибку при некорректном или исчерпанном диапазоне' {
         $root = Join-Path $TestDrive 'workspaces-err'
         $ws1 = Join-Path $root 'proj\ws1'
@@ -305,11 +328,45 @@ Describe 'Invoke-EdtWorktreeOpen -McpPort' {
         Should -Invoke Initialize-EdtWtWorkspace -ModuleName EdtWorktree -Exactly 0
     }
 
-    It '-Refresh читает порт до удаления области и возвращает его после Copy-EdtWtPreferences' {
+    It '-Refresh возвращает порт сразу после клонирования и ещё раз после Copy-EdtWtPreferences' {
         Write-TestPort $script:Ws 32950
+        Mock -ModuleName EdtWorktree Copy-EdtWtPreferences {
+            $script:PortAtCopy = Get-TestPort $script:Ws
+            Remove-Item -LiteralPath (Get-TestPrefsPath $script:Ws)
+        }
         Invoke-EdtWorktreeOpen -Refresh 6>$null
-        $script:PortAtCopy | Should -BeNullOrEmpty
+        $script:PortAtCopy | Should -Be 32950
         $script:PortAtGui | Should -Be 32950
+        Get-TestPort $script:Ws | Should -Be 32950
+    }
+
+    It '-Refresh: сбой после клонирования (<Step>) не теряет порт' -TestCases @(
+        @{ Step = 'Repair-EdtWtWorkspaceLocations' }
+        @{ Step = 'Get-EdtWtImportTargets' }
+        @{ Step = 'Copy-EdtWtPreferences' }
+    ) {
+        param($Step)
+        Write-TestPort $script:Ws 32950
+        Mock -ModuleName EdtWorktree $Step { throw 'сбой шага' }
+        { Invoke-EdtWorktreeOpen -Refresh 6>$null } | Should -Throw '*сбой шага*'
+        Get-TestPort $script:Ws | Should -Be 32950
+    }
+
+    It '-Refresh: сбой клонирования называет прежний порт и не создаёт область' {
+        Write-TestPort $script:Ws 32950
+        Mock -ModuleName EdtWorktree Initialize-EdtWtWorkspace {
+            Remove-Item -LiteralPath $script:Ws -Recurse -Force
+            throw 'robocopy завершился с ошибкой'
+        }
+        { Invoke-EdtWorktreeOpen -Refresh 6>$null } | Should -Throw '*robocopy завершился с ошибкой*32950*-Refresh -McpPort 32950*'
+        Test-Path -LiteralPath $script:Ws | Should -BeFalse
+    }
+
+    It '-Refresh: сбой до удаления области порт не теряет и в ошибке его не называет' {
+        Write-TestPort $script:Ws 32950
+        Mock -ModuleName EdtWorktree Initialize-EdtWtWorkspace { throw 'область занята' }
+        $err = { Invoke-EdtWorktreeOpen -Refresh 6>$null } | Should -Throw -PassThru
+        $err.Exception.Message | Should -Be 'область занята'
         Get-TestPort $script:Ws | Should -Be 32950
     }
 
@@ -412,6 +469,47 @@ Describe 'Invoke-EdtWorktreeOpen -McpPort' {
         Get-TestPort (Join-Path $script:WsRoot 'other\feature-b') | Should -Be 32950
     }
 
+    It '-McpPort auto меняет порт, который слушает чужой процесс; -WhatIf показывает то же' {
+        Write-TestPort $script:Ws 32950
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner {
+            [pscustomobject]@{ Listening = $Port -eq 32950; ProcessId = 5151; ProcessName = 'node.exe'; CommandLine = 'node.exe server.js'; IsOwner = $false }
+        }
+        $out = Invoke-EdtWorktreeOpen -McpPort auto -WhatIf 6>&1 | Out-String
+        $out | Should -Match 'MCP порт \(будет записан\): 185\d\d'
+        Get-TestPort $script:Ws | Should -Be 32950
+
+        Invoke-EdtWorktreeOpen -McpPort auto 6>$null
+        $script:PortAtGui | Should -BeGreaterOrEqual 18500
+        $script:PortAtGui | Should -BeLessOrEqual 18540
+    }
+
+    It '-McpPort auto: порт слушает чужой процесс, а IDE области открыта - ошибка до изменений (-Wait: <UseWait>)' -TestCases @(
+        @{ UseWait = $true }
+        @{ UseWait = $false }
+    ) {
+        param($UseWait)
+        Write-TestPort $script:Ws 32950
+        Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses { [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = 4242 } }
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner {
+            [pscustomobject]@{ Listening = $true; ProcessId = 5151; ProcessName = 'node.exe'; CommandLine = 'node.exe server.js'; IsOwner = $false }
+        }
+        $openArgs = @{ McpPort = 'auto'; Wait = $UseWait }
+        { Invoke-EdtWorktreeOpen @openArgs 6>$null } | Should -Throw '*4242*'
+        Get-TestPort $script:Ws | Should -Be 32950
+        Should -Invoke Initialize-EdtWtWorkspace -ModuleName EdtWorktree -Exactly 0
+        Should -Invoke Wait-EdtWtMcpReady -ModuleName EdtWorktree -Exactly 0
+    }
+
+    It '-McpPort auto: порт слушает IDE самой области - ничего не меняется' {
+        Write-TestPort $script:Ws 32950
+        Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses { [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = 4242 } }
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner {
+            [pscustomobject]@{ Listening = $true; ProcessId = 4242; ProcessName = '1cedt.exe'; CommandLine = ''; IsOwner = $true }
+        }
+        Invoke-EdtWorktreeOpen -McpPort auto 6>$null
+        Get-TestPort $script:Ws | Should -Be 32950
+    }
+
     It '-McpPort auto при совпадении портов и открытой IDE - ошибка, порт не меняется' {
         Write-TestPort $script:Ws 32950
         Write-TestPort (Join-Path $script:WsRoot 'other\feature-b') 32950
@@ -441,14 +539,18 @@ Describe 'Invoke-EdtWorktreeOpen -McpPort' {
     }
 
     It 'IDE открылась во время подготовки - порт не пишется, ошибка (<Name>)' -TestCases @(
-        @{ Name = 'явный порт'; OpenArgs = @{ McpPort = '32950' }; Left = 32940 }
-        @{ Name = 'auto, порт занят другой областью'; OpenArgs = @{ McpPort = 'auto' }; Left = 32940 }
-        @{ Name = '-Refresh'; OpenArgs = @{ Refresh = $true }; Left = $null }
+        @{ Name = 'явный порт'; OpenArgs = @{ McpPort = '32950' }; Left = 32940; DropPrefs = $false }
+        @{ Name = 'auto, порт занят другой областью'; OpenArgs = @{ McpPort = 'auto' }; Left = 32940; DropPrefs = $false }
+        @{ Name = '-Refresh, порт пропал при переносе настроек'; OpenArgs = @{ Refresh = $true }; Left = $null; DropPrefs = $true }
     ) {
+        $script:DropPrefs = $DropPrefs
         Write-TestPort $script:Ws 32940
         Write-TestPort (Join-Path $script:WsRoot 'other\feature-b') 32940
         $script:IdeStarted = $false
-        Mock -ModuleName EdtWorktree Copy-EdtWtPreferences { $script:IdeStarted = $true }
+        Mock -ModuleName EdtWorktree Copy-EdtWtPreferences {
+            $script:IdeStarted = $true
+            if ($script:DropPrefs) { Remove-Item -LiteralPath (Get-TestPrefsPath $script:Ws) }
+        }
         Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses {
             if ($script:IdeStarted) { [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = 4242 } }
         }
@@ -460,7 +562,7 @@ Describe 'Invoke-EdtWorktreeOpen -McpPort' {
     It '-Refresh с явным -McpPort записывает новый порт, а не прежний' {
         Write-TestPort $script:Ws 32940
         Invoke-EdtWorktreeOpen -Refresh -McpPort 32950 6>$null
-        $script:PortAtCopy | Should -BeNullOrEmpty
+        $script:PortAtCopy | Should -Be 32940
         $script:PortAtGui | Should -Be 32950
     }
 
@@ -922,8 +1024,11 @@ Describe 'Test-EdtWtMcpEndpoint' {
 Describe 'Wait-EdtWtMcpReady' {
     BeforeAll {
         $script:WaitWs = Join-Path $TestDrive 'ws-wait'
-        function Get-TestOwner([bool]$Listening, [bool]$IsOwner, $ProcessId) {
-            [pscustomobject]@{ Listening = $Listening; IsOwner = $IsOwner; ProcessId = $ProcessId }
+        $script:WaitRoot = Join-Path $script:TestCfg.Root 'wait-ws'
+        $cfg = @{ version = 3; paths = @{ workspaces_root = $script:WaitRoot } }
+        [IO.File]::WriteAllText($env:EDT_CONFIG_PATH, ($cfg | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+        function Get-TestOwner([bool]$Listening, [bool]$IsOwner, $ProcessId, [string]$CommandLine) {
+            [pscustomobject]@{ Listening = $Listening; IsOwner = $IsOwner; ProcessId = $ProcessId; CommandLine = $CommandLine }
         }
         function Invoke-Wait([int]$TimeoutSec = 30, [int]$PollIntervalSec = 3) {
             & $script:Mod {
@@ -933,20 +1038,24 @@ Describe 'Wait-EdtWtMcpReady' {
         }
     }
 
+    AfterAll {
+        Remove-Item -LiteralPath $env:EDT_CONFIG_PATH -Force -ErrorAction SilentlyContinue
+    }
+
     BeforeEach {
         Mock -ModuleName EdtWorktree Start-Sleep { }
         Mock -ModuleName EdtWorktree Stop-Process { }
         Mock -ModuleName EdtWorktree Stop-EdtWtProcesses { }
         Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses { [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = 4242 } }
         Mock -ModuleName EdtWorktree Get-EdtWtPortOwner { Get-TestOwner $true $true 4242 }
-        Mock -ModuleName EdtWorktree Test-EdtWtMcpEndpoint { [pscustomobject]@{ State = 'ready' } }
+        Mock -ModuleName EdtWorktree Test-EdtWtMcpEndpoint { [pscustomobject]@{ State = 'ready'; Error = '' } }
     }
 
     It 'loading -> ready: возвращает последний результат опроса' {
         $script:Probes = 0
         Mock -ModuleName EdtWorktree Test-EdtWtMcpEndpoint {
             $script:Probes++
-            [pscustomobject]@{ State = if ($script:Probes -lt 3) { 'loading' } else { 'ready' } }
+            [pscustomobject]@{ State = if ($script:Probes -lt 3) { 'loading' } else { 'ready' }; Error = '' }
         }
         (Invoke-Wait).State | Should -Be 'ready'
         Should -Invoke Test-EdtWtMcpEndpoint -ModuleName EdtWorktree -Exactly 3
@@ -965,9 +1074,33 @@ Describe 'Wait-EdtWtMcpReady' {
 
     It 'чужой процесс на порту - сразу ошибка с PID, ложной готовности нет' {
         Mock -ModuleName EdtWorktree Get-EdtWtPortOwner { Get-TestOwner $true $false 5151 }
-        { Invoke-Wait } | Should -Throw '*18765*5151*'
+        { Invoke-Wait } | Should -Throw '*18765*5151*edt open -McpPort auto*'
         Should -Invoke Test-EdtWtMcpEndpoint -ModuleName EdtWorktree -Exactly 0
         Should -Invoke Start-Sleep -ModuleName EdtWorktree -Exactly 0
+    }
+
+    It 'порт слушает IDE другой области - ошибка называет эту область' {
+        $script:OtherWs = Join-Path $script:WaitRoot 'other\feature-b'
+        New-Item -ItemType Directory -Force -Path $script:OtherWs | Out-Null
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner { Get-TestOwner $true $false 5151 "1cedt.exe -data `"$script:OtherWs`"" }
+        { Invoke-Wait } | Should -Throw '*PID 5151, рабочая область other\feature-b*'
+    }
+
+    It 'таймаут называет причину последнего опроса, а устаревшую - нет (<Name>)' -TestCases @(
+        @{ Name = 'сервер требует токен'; Last = 'unknown'; LastError = 'HTTP 401 на initialize'; Expected = '*unknown (HTTP 401 на initialize).' }
+        @{ Name = 'после сбоя - loading'; Last = 'loading'; LastError = ''; Expected = '*состояние: loading.' }
+    ) {
+        param($Last, $LastError, $Expected)
+        $script:Last = $Last
+        $script:LastError = $LastError
+        $script:Probes = 0
+        Mock -ModuleName EdtWorktree Test-EdtWtMcpEndpoint {
+            $script:Probes++
+            if ($script:Probes -eq 1) { [pscustomobject]@{ State = 'unknown'; Error = 'первый сбой' } }
+            else { [pscustomobject]@{ State = $script:Last; Error = $script:LastError } }
+        }
+        Mock -ModuleName EdtWorktree Start-Sleep { [Threading.Thread]::Sleep(200) }
+        { Invoke-Wait -TimeoutSec 1 } | Should -Throw $Expected
     }
 
     It 'IDE закрылась - ошибка раньше срока' {
@@ -983,7 +1116,7 @@ Describe 'Wait-EdtWtMcpReady' {
         param($State, $Listening)
         $script:Listening = $Listening
         Mock -ModuleName EdtWorktree Get-EdtWtPortOwner { Get-TestOwner $script:Listening $script:Listening 4242 }
-        Mock -ModuleName EdtWorktree Test-EdtWtMcpEndpoint { [pscustomobject]@{ State = 'loading' } }
+        Mock -ModuleName EdtWorktree Test-EdtWtMcpEndpoint { [pscustomobject]@{ State = 'loading'; Error = '' } }
         # Срок меряется по часам, а не по числу опросов: здесь Start-Sleep настоящий быть не может.
         Mock -ModuleName EdtWorktree Start-Sleep { [Threading.Thread]::Sleep(200) }
         $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -995,7 +1128,7 @@ Describe 'Wait-EdtWtMcpReady' {
     }
 
     It 'предел опроса и паузы не выходит за оставшееся время' {
-        Mock -ModuleName EdtWorktree Test-EdtWtMcpEndpoint { [pscustomobject]@{ State = 'loading' } }
+        Mock -ModuleName EdtWorktree Test-EdtWtMcpEndpoint { [pscustomobject]@{ State = 'loading'; Error = '' } }
         Mock -ModuleName EdtWorktree Start-Sleep { [Threading.Thread]::Sleep(1100) }
         { Invoke-Wait -TimeoutSec 1 -PollIntervalSec 60 } | Should -Throw '*Таймаут*'
         Should -Invoke Test-EdtWtMcpEndpoint -ModuleName EdtWorktree -ParameterFilter { $TimeoutSec -eq 1 }
@@ -1140,6 +1273,16 @@ Describe 'Get-EdtMcpEndpoint' {
         $data[0].ProcessId | Should -BeNullOrEmpty
     }
 
+    It '-Json - только ASCII при кириллице в путях и проекте, и значения не искажаются' {
+        Add-TestWs 'retail\feature-b' 32912 $null
+        Add-TestWs 'Розница\ветка' 32913 $null
+        $out = Get-EdtMcpEndpoint -Json
+        $out | Should -Match '^[\x20-\x7E]+$'
+        $data = $out | ConvertFrom-Json -NoEnumerate
+        ($data | Where-Object Project -EQ 'retail').CodePath | Should -Be $script:CodeB
+        ($data | Where-Object Project -EQ 'Розница').Workspace | Should -Be (Join-Path $script:EpWs 'Розница\ветка')
+    }
+
     It 'без строк и без -Json не возвращает объектов' {
         @(Get-EdtMcpEndpoint 6>$null).Count | Should -Be 0
     }
@@ -1154,7 +1297,10 @@ Describe 'Sync-EdtMcpConfig' {
         [IO.File]::WriteAllText($env:EDT_CONFIG_PATH, ($cfg | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
 
         function Get-TestEndpoint([string]$Project, [string]$Worktree, [string]$CodePath, [int]$Port) {
-            [pscustomobject]@{ Project = $Project; Worktree = $Worktree; CodePath = $CodePath; Url = "http://localhost:$Port/mcp" }
+            [pscustomobject]@{
+                Project = $Project; Worktree = $Worktree; CodePath = $CodePath; Workspace = "X:\ws\$Project\$Worktree"
+                Port = $Port; Url = "http://localhost:$Port/mcp"; State = 'closed'
+            }
         }
         function Write-TestMcp([string]$Text) { [IO.File]::WriteAllText($script:McpFile, $Text, [Text.UTF8Encoding]::new($false)) }
         function Read-TestMcp { Get-Content -LiteralPath $script:McpFile -Raw | ConvertFrom-Json }
@@ -1170,6 +1316,7 @@ Describe 'Sync-EdtMcpConfig' {
         $script:McpFile = Join-Path $script:Dir '.mcp.json'
         $script:Endpoints = @(Get-TestEndpoint retail feature-a $script:Dir 32911)
         Mock -ModuleName EdtWorktree Get-EdtMcpEndpoint { $script:Endpoints }
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner { [pscustomobject]@{ Listening = $false; ProcessId = $null; CommandLine = ''; IsOwner = $false } }
     }
 
     It 'меняет только url своих серверов; чужие серверы, поля и ключи сохраняются' {
@@ -1270,6 +1417,81 @@ Describe 'Sync-EdtMcpConfig' {
         $out = @(Sync-EdtMcpConfig -Path $repo 6>$null)
         $out.Count | Should -Be 0
         Test-Path -LiteralPath (Join-Path $repo '.mcp.json') | Should -BeTrue
+    }
+
+    It 'git не смог прочитать репозиторий (<Name>) - отказ с его сообщением, файл не меняется' -TestCases @(
+        @{ Name = 'повреждён индекс'; Sub = ''; Break = 'index'; Expected = '*index*' }
+        @{ Name = 'повреждён индекс, -Path - подкаталог'; Sub = 'sub'; Break = 'index'; Expected = '*index*' }
+        @{ Name = '.git - файл с неверной ссылкой'; Sub = ''; Break = 'gitfile'; Expected = '*fatal*' }
+    ) {
+        param($Sub, $Break, $Expected)
+        $repo = (New-EdtWtTestRepo -Root $script:Dir -Name 'repo').RepoPath
+        $dir = if ($Sub) { (New-Item -ItemType Directory -Path (Join-Path $repo $Sub)).FullName } else { $repo }
+        $file = Join-Path $dir '.mcp.json'
+        [IO.File]::WriteAllText($file, '{"mcpServers":{}}', [Text.UTF8Encoding]::new($false))
+        $out = & git -C $dir add .mcp.json 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "git add: $out" }
+        if ($Break -eq 'index') {
+            [IO.File]::WriteAllText((Join-Path $repo '.git\index'), 'garbage')
+        } else {
+            Remove-Item -LiteralPath (Join-Path $repo '.git') -Recurse -Force
+            [IO.File]::WriteAllText((Join-Path $repo '.git'), "gitdir: ./missing`n")
+        }
+        $script:Endpoints = @(Get-TestEndpoint retail feature-a $dir 32911)
+        $err = { Sync-EdtMcpConfig -Path $dir 6>$null } | Should -Throw -PassThru
+        $err.Exception.Message | Should -BeLike $Expected
+        $err.Exception.Message | Should -BeLike '*.mcp.json*не изменён*'
+        [IO.File]::ReadAllText($file) | Should -BeExactly '{"mcpServers":{}}'
+    }
+
+    It 'git не запускается - отказ, даже если прошлый код возврата был <Stale>' -TestCases @(
+        @{ Stale = 1 }
+        @{ Stale = 128 }
+    ) {
+        param($Stale)
+        $prevPath = $env:Path
+        try {
+            $env:Path = ''
+            $global:LASTEXITCODE = $Stale
+            { Sync-EdtMcpConfig -Path $script:Dir 6>$null } | Should -Throw '*git не запускается*'
+        } finally {
+            $env:Path = $prevPath
+        }
+        Test-Path -LiteralPath $script:McpFile | Should -BeFalse
+    }
+
+    It 'порт области (<State>) слушает чужой процесс - ошибка с областью и PID, ничего не пишется' -TestCases @(
+        @{ State = 'closed' }
+        @{ State = 'conflict' }
+    ) {
+        param($State)
+        $script:Endpoints = @(
+            Get-TestEndpoint amadeo feature-c (Join-Path $script:Dir 'c') 32913
+            Get-TestEndpoint retail feature-a $script:Dir 32911
+        )
+        $script:Endpoints[1].State = $State
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner {
+            [pscustomobject]@{ Listening = $Port -eq 32911; ProcessId = 5151; CommandLine = 'node.exe server.js'; IsOwner = $false }
+        }
+        Write-TestMcp '{}'
+        { Sync-EdtMcpConfig -Path $script:Dir 6>$null } | Should -Throw '*32911*retail\feature-a*PID 5151*edt open -McpPort auto*'
+        [IO.File]::ReadAllText($script:McpFile) | Should -BeExactly '{}'
+        Should -Invoke Get-EdtWtPortOwner -ModuleName EdtWorktree -ParameterFilter { $Port -eq 32911 -and $WorkspaceDir -eq 'X:\ws\retail\feature-a' }
+    }
+
+    It 'порт слушает IDE самой области - адрес записывается' {
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner { [pscustomobject]@{ Listening = $true; ProcessId = 4242; CommandLine = ''; IsOwner = $true } }
+        Sync-EdtMcpConfig -Path $script:Dir 6>$null
+        (Read-TestMcp).mcpServers.'edt-retail'.url | Should -Be 'http://localhost:32911/mcp'
+    }
+
+    It 'две подходящие области с одним портом - ошибка с их именами, ничего не пишется' {
+        $script:Endpoints = @(
+            Get-TestEndpoint retail feature-a (Join-Path $script:Dir 'a') 32911
+            Get-TestEndpoint amadeo feature-c (Join-Path $script:Dir 'c') 32911
+        )
+        { Sync-EdtMcpConfig -Path $script:Dir 6>$null } | Should -Throw '*32911*retail\feature-a, amadeo\feature-c*'
+        Test-Path -LiteralPath $script:McpFile | Should -BeFalse
     }
 
     It '-As задаёт имя, когда подходит ровно одна область' {

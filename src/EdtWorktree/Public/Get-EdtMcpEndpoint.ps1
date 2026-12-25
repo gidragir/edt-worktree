@@ -15,7 +15,8 @@
         Ограничить выборку одним проектом.
 
     .PARAMETER Json
-        Вернуть одну строку с JSON-массивом, без сообщений для человека.
+        Вернуть одну строку с JSON-массивом, без сообщений для человека. Символы
+        вне ASCII записаны как \uXXXX, поэтому кодировка консоли их не искажает.
 
     .EXAMPLE
         Get-EdtMcpEndpoint
@@ -83,7 +84,7 @@
     }
 
     if ($Json) {
-        return (ConvertTo-Json -InputObject @($rows.ToArray()) -Depth 5 -Compress)
+        return (ConvertTo-Json -InputObject @($rows.ToArray()) -Depth 5 -Compress -EscapeHandling EscapeNonAscii)
     }
     if ($rows.Count -eq 0) {
         Write-Host "Рабочие области с портом MCP или запущенной IDE не найдены в $root" -ForegroundColor Yellow

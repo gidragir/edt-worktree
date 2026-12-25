@@ -10,9 +10,13 @@
         edt-<проект>. У уже записанного сервера меняется только url, новый
         добавляется с type http. Прочие серверы и поля сохраняются.
 
+        Файл переписывается целиком, комментарии в нём не сохраняются.
+
         Файл, отслеживаемый git, не меняется: локальный порт не должен попасть в
-        коммит. Повреждённый файл не меняется. Две области с одним именем
-        сервера - ошибка, ничего не пишется.
+        коммит. Если git не запускается или не может прочитать репозиторий, файл
+        тоже не меняется. Повреждённый файл не меняется. Ошибка, и ничего не
+        пишется, если у двух областей одно имя сервера или один порт либо порт
+        области слушает другой процесс.
 
     .PARAMETER Path
         Каталог, в котором лежит .mcp.json. По умолчанию - текущий.
@@ -40,8 +44,22 @@
     $mcpFile = Join-Path $targetDir '.mcp.json'
 
     # Спрашивается и без файла на диске: удалённый, но отслеживаемый остаётся в индексе.
-    $null = Invoke-EdtWtGit -C $targetDir ls-files --error-unmatch '--' '.mcp.json' 2>$null
-    if ($LASTEXITCODE -eq 0) { throw 'Файл .mcp.json отслеживается git: локальный порт не должен попасть в коммит.' }
+    try {
+        $gitOutput = Invoke-EdtWtGit -C $targetDir ls-files --error-unmatch '--' '.mcp.json' 2>&1
+        $gitExit = $LASTEXITCODE
+    } catch {
+        # Код возврата здесь остался бы от прошлой команды.
+        throw "Файл $mcpFile не изменён: git не запускается, и не проверить, отслеживается ли файл. $($_.Exception.Message)"
+    }
+    if ($gitExit -eq 0) { throw 'Файл .mcp.json отслеживается git: локальный порт не должен попасть в коммит.' }
+    # 1 - файл не отслеживается. Прочее - либо каталог вне репозитория, либо сбой git.
+    if ($gitExit -ne 1) {
+        for ($dir = $targetDir; $dir; $dir = [System.IO.Path]::GetDirectoryName($dir)) {
+            if (Test-Path -LiteralPath (Join-Path $dir '.git')) {
+                throw "Файл $mcpFile не изменён: git не смог проверить, отслеживается ли он (код $gitExit): $(($gitOutput | Out-String).Trim())"
+            }
+        }
+    }
 
     $cfg = Get-EdtWtConfig
     $base = $targetDir.TrimEnd('\') + '\'
@@ -66,6 +84,20 @@
             ForEach-Object { "$($_.Name) ($($_.Group.Workspace -join ', '))" })
     if ($clashes.Count -gt 0) {
         throw "Несколько областей получают одно имя сервера: $($clashes -join '; '). Ничего не записано. Укажите в -Path каталог одной из них."
+    }
+
+    # Состояния closed и conflict не различают, чей это порт, поэтому владелец проверяется у каждой.
+    $samePort = $matched | Group-Object Port | Where-Object Count -gt 1 | Select-Object -First 1
+    if ($samePort) {
+        $names = @($samePort.Group | ForEach-Object { "$($_.Project)\$($_.Worktree)" }) -join ', '
+        throw "Порт MCP $($samePort.Name) записан у нескольких областей: $names. Ничего не записано. Закройте IDE одной из них, если она открыта, и выполните из её worktree: edt open -McpPort auto"
+    }
+    foreach ($e in $matched) {
+        $owner = Get-EdtWtPortOwner -Port $e.Port -WorkspaceDir $e.Workspace
+        if ($owner.Listening -and -not $owner.IsOwner) {
+            $who = Format-EdtWtPortOwner -Owner $owner -WorkspacesRoot ($cfg.paths.workspaces_root -replace '/', '\')
+            throw "Порт MCP $($e.Port) области $($e.Project)\$($e.Worktree) занят другим процессом ($who). Ничего не записано. Закройте IDE этой области, если она открыта, и выполните из её worktree: edt open -McpPort auto"
+        }
     }
 
     $isObject = { param($v) $null -ne $v -and $v.GetType().FullName -eq 'System.Management.Automation.PSCustomObject' }
