@@ -80,56 +80,73 @@ Describe 'Test-EdtWtMcpEndpoint' -Tag 'Slow' {
             try { $l.LocalEndpoint.Port } finally { $l.Stop() }
         }
 
-        # Поддельный сервер MCP в отдельном runspace; останавливается закрытием listener.
+        # Поддельный сервер MCP в отдельном runspace; останавливается отменой токена и Abort() listener.
         function Enter-FakeMcp {
             param([hashtable]$Options = @{})
             $port = Get-FreeLoopbackPort
             $listener = [Net.HttpListener]::new()
             $listener.Prefixes.Add("http://127.0.0.1:$port/")
             $listener.Start()
+            $cts = [Threading.CancellationTokenSource]::new()
             $log = [Collections.ArrayList]::Synchronized([Collections.ArrayList]::new())
             $ps = [powershell]::Create()
             $null = $ps.AddScript({
-                    param($listener, $log, $opt)
-                    while ($listener.IsListening) {
-                        try { $c = $listener.GetContext() } catch { break }
-                        $body = [IO.StreamReader]::new($c.Request.InputStream).ReadToEnd()
-                        $rpc = if ($body) { $body | ConvertFrom-Json }
-                        $null = $log.Add([pscustomobject]@{
-                                Verb = $c.Request.HttpMethod; Path = $c.Request.Url.AbsolutePath
-                                Method = $rpc.method; Arguments = $rpc.params.arguments; Tool = $rpc.params.name
-                                Session = $c.Request.Headers['Mcp-Session-Id']; Origin = $c.Request.Headers['Origin']
-                            })
-                        $res = $c.Response
-                        if ($opt.Status) {
-                            $res.StatusCode = $opt.Status
-                        } elseif ($rpc.method -like 'notifications/*') {
-                            $res.StatusCode = if ($opt.NotifyStatus) { $opt.NotifyStatus } else { 202 }
-                        } elseif ($c.Request.HttpMethod -eq 'POST') {
-                            $result = '{}'
-                            if ($rpc.method -eq 'initialize') {
-                                if ($opt.SessionId) { $res.AddHeader('Mcp-Session-Id', $opt.SessionId) }
-                            } else { $result = $opt.CallResult }
-                            $json = '{"jsonrpc":"2.0","id":' + $rpc.id + ',"result":' + $result + '}'
-                            if ($opt.Sse) {
-                                $res.ContentType = 'text/event-stream'
-                                $note = '{"jsonrpc":"2.0","method":"notifications/progress","params":{}}'
-                                $json = "event: message`ndata: $note`n`nevent: message`ndata: $json`n`n"
-                            } else { $res.ContentType = 'application/json' }
-                            if ($opt.Raw) { $json = $opt.Raw }
-                            $bytes = [Text.Encoding]::UTF8.GetBytes($json)
-                            $res.OutputStream.Write($bytes, 0, $bytes.Length)
+                    param($listener, $log, $opt, $token)
+                    while ($listener.IsListening -and -not $token.IsCancellationRequested) {
+                        try {
+                            $task = $listener.GetContextAsync()
+                            $task.Wait($token)
+                            $c = $task.GetAwaiter().GetResult()
+                        } catch {
+                            break
                         }
-                        $res.Close()
+                        try {
+                            $reader = [IO.StreamReader]::new($c.Request.InputStream)
+                            try { $body = $reader.ReadToEnd() } finally { $reader.Dispose() }
+                            $rpc = if ($body) { $body | ConvertFrom-Json }
+                            $null = $log.Add([pscustomobject]@{
+                                    Verb = $c.Request.HttpMethod; Path = $c.Request.Url.AbsolutePath
+                                    Method = $rpc.method; Arguments = $rpc.params.arguments; Tool = $rpc.params.name
+                                    Session = $c.Request.Headers['Mcp-Session-Id']; Origin = $c.Request.Headers['Origin']
+                                })
+                            $res = $c.Response
+                            if ($opt.Status) {
+                                $res.StatusCode = $opt.Status
+                            } elseif ($rpc.method -like 'notifications/*') {
+                                $res.StatusCode = if ($opt.NotifyStatus) { $opt.NotifyStatus } else { 202 }
+                            } elseif ($c.Request.HttpMethod -eq 'POST') {
+                                $result = '{}'
+                                if ($rpc.method -eq 'initialize') {
+                                    if ($opt.SessionId) { $res.AddHeader('Mcp-Session-Id', $opt.SessionId) }
+                                } else { $result = $opt.CallResult }
+                                $json = '{"jsonrpc":"2.0","id":' + $rpc.id + ',"result":' + $result + '}'
+                                if ($opt.Sse) {
+                                    $res.ContentType = 'text/event-stream'
+                                    $note = '{"jsonrpc":"2.0","method":"notifications/progress","params":{}}'
+                                    $json = "event: message`ndata: $note`n`nevent: message`ndata: $json`n`n"
+                                } else { $res.ContentType = 'application/json' }
+                                if ($opt.Raw) { $json = $opt.Raw }
+                                $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+                                $res.OutputStream.Write($bytes, 0, $bytes.Length)
+                            }
+                            $res.Close()
+                        } catch {
+                            break
+                        }
                     }
-                }).AddArgument($listener).AddArgument($log).AddArgument($Options)
-            [pscustomobject]@{ Port = $port; Log = $log; Listener = $listener; PowerShell = $ps; Async = $ps.BeginInvoke() }
+                }).AddArgument($listener).AddArgument($log).AddArgument($Options).AddArgument($cts.Token)
+            [pscustomobject]@{ Port = $port; Log = $log; Listener = $listener; Cts = $cts; PowerShell = $ps; Async = $ps.BeginInvoke() }
         }
 
         function Exit-FakeMcp($Server) {
-            $Server.Listener.Close()
-            if (-not $Server.Async.AsyncWaitHandle.WaitOne(5000)) { $Server.PowerShell.Stop() }
-            $Server.PowerShell.Dispose()
+            try { $Server.Cts.Cancel() } catch { $null = $_ }
+            try { $Server.Listener.Abort() } catch { $null = $_ }
+            if ($Server.Async.AsyncWaitHandle.WaitOne(5000)) {
+                try { $Server.PowerShell.Dispose() } catch { $null = $_ }
+            } else {
+                try { $null = $Server.PowerShell.BeginStop($null, $null) } catch { $null = $_ }
+            }
+            try { $Server.Cts.Dispose() } catch { $null = $_ }
         }
 
         function Invoke-Probe([int]$Port, [int]$TimeoutSec = 5) {
@@ -412,7 +429,7 @@ Describe 'edt mcp и open -Wait через bin\edt.ps1 (дочерний про�
         # Stdout и stderr дочернего pwsh раздельно, как их видит агент.
         function Invoke-Cli([string]$File, [string[]]$CliArgs) {
             $errFile = Join-Path $script:CliRoot 'stderr.txt'
-            $stdout = (& pwsh -NoProfile -File $File @CliArgs 2>$errFile | Out-String).Trim()
+            $stdout = (& pwsh -NoProfile -NonInteractive -File $File @CliArgs 2>$errFile | Out-String).Trim()
             $code = $LASTEXITCODE
             [pscustomobject]@{ Exit = $code; Out = $stdout; Err = "$(Get-Content -LiteralPath $errFile -Raw)" }
         }

@@ -50,6 +50,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { $null = $_ }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $toolsModules = Join-Path $repoRoot '.tools\Modules'
@@ -233,6 +234,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { $null = $_ }
 
 $filePaths = @([IO.File]::ReadAllLines($FilesListPath, [Text.Encoding]::UTF8) | Where-Object { $_ })
 $results = [System.Collections.Generic.List[object]]::new()
@@ -261,7 +263,7 @@ try {
             $cfg = New-PesterConfiguration
             $cfg.Run.Path = $testFile
             $cfg.Run.PassThru = $true
-            $cfg.Output.Verbosity = 'None'
+            $cfg.Output.Verbosity = 'Detailed'
             if ($FastFlag -eq '1') {
                 $cfg.Filter.ExcludeTag = @('Slow')
             }
@@ -393,19 +395,28 @@ try {
                 $proc = [System.Diagnostics.Process]::Start($psi)
                 $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
                 $stderrTask = $proc.StandardError.ReadToEndAsync()
-                if (-not $proc.WaitForExit(300000)) {
+                if (-not $proc.WaitForExit(480000)) {
                     try { $proc.Kill($true) } catch { $null = $_ }
                     $sw.Stop()
                     $currentFile = if (Test-Path -LiteralPath $progressPath) {
                         [IO.File]::ReadAllText($progressPath, [Text.Encoding]::UTF8).Trim()
                     } else { '<unknown>' }
+                    $tailOut = ''
+                    try {
+                        if ($stdoutTask.Wait(3000)) {
+                            $lines = @($stdoutTask.Result -split '\r?\n' | Where-Object { $_.Trim() })
+                            if ($lines.Count -gt 0) {
+                                $tailOut = ' | хвост вывода: ' + (($lines | Select-Object -Last 8) -join ' / ')
+                            }
+                        }
+                    } catch { $null = $_ }
                     [PSCustomObject]@{
                         File       = "worker-$($bucket.Id)"
                         Passed     = 0
                         Failed     = 1
                         Skipped    = 0
                         DurationMs = [int]$sw.ElapsedMilliseconds
-                        Errors     = @("Воркер $($bucket.Id) превысил таймаут 300 с на файле '$currentFile' (файлы: $(($bucket.Files | ForEach-Object { Split-Path -Leaf $_ }) -join ', '))")
+                        Errors     = @("Воркер $($bucket.Id) превысил таймаут 480 с на файле '$currentFile' (файлы: $(($bucket.Files | ForEach-Object { Split-Path -Leaf $_ }) -join ', '))$tailOut")
                     }
                     return
                 }
