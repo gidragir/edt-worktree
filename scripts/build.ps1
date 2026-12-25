@@ -67,17 +67,42 @@ $markerPattern = '(?s)(?<open>^[ \t]*# <build:files>[^\r\n]*\r?\n).*?(?<close>^[
 $marker = [regex]::Match($psm1Text, $markerPattern, 'Multiline')
 if (-not $marker.Success) { throw 'В EdtWorktree.psm1 нет маркеров # <build:files> ... # </build:files>' }
 
-$parts = foreach ($dir in 'Private', 'Public', 'Completers') {
-    $dirPath = Join-Path $SourceDir $dir
-    if (-not (Test-Path -LiteralPath $dirPath)) { continue }
-    foreach ($file in Get-ChildItem -LiteralPath $dirPath -Recurse -File -Filter *.ps1 | Sort-Object FullName) {
-        if ($file.Extension -ne '.ps1') { continue }
-        $relative = $file.FullName.Substring($SourceDir.Length).TrimStart('\', '/')
-        # ReadAllText снимает BOM; конец файла приводим к одному переводу строки,
-        # чтобы файл без завершающего \n не склеился со строкой '# endregion'.
-        $body = [IO.File]::ReadAllText($file.FullName).TrimEnd("`r", "`n")
-        "# region $relative`n$body`n# endregion`n"
+$loadOrder = @(
+    'Classes\Types.ps1'
+    'Classes\Exceptions.ps1'
+    'Services\Common.ps1'
+    'Services\Interaction.ps1'
+    'Services\Git.ps1'
+    'Services\Config.ps1'
+    'Services\Eclipse.ps1'
+    'Services\Edt.ps1'
+    'Services\Project.ps1'
+    'Services\Workspace.ps1'
+    'Services\Mcp.ps1'
+    'Services\Install.ps1'
+    'Commands\Worktree.ps1'
+    'Commands\Warmup.ps1'
+    'Commands\Project.ps1'
+    'Commands\Config.ps1'
+    'Commands\Mcp.ps1'
+    'Commands\Vrunner.ps1'
+    'Commands\Self.ps1'
+    'Cli\CommandTable.ps1'
+    'Cli\Parser.ps1'
+    'Cli\Output.ps1'
+    'Cli\Help.ps1'
+    'Cli\Completers.ps1'
+    'Public\Invoke-EdtCommand.ps1'
+)
+$parts = foreach ($relative in $loadOrder) {
+    $filePath = Join-Path $SourceDir $relative
+    if (-not (Test-Path -LiteralPath $filePath)) {
+        throw "Не найден файл сборки: $relative"
     }
+    # ReadAllText снимает BOM; конец файла приводим к одному переводу строки,
+    # чтобы файл без завершающего \n не склеился со строкой '# endregion'.
+    $body = [IO.File]::ReadAllText($filePath).TrimEnd("`r", "`n")
+    "# region $relative`n$body`n# endregion`n"
 }
 $combined = $parts -join "`n"
 $built = $psm1Text.Substring(0, $marker.Index) +
@@ -89,8 +114,6 @@ $builtPsm1 = Join-Path $moduleDir 'EdtWorktree.psm1'
 
 # Остальное содержимое модуля копируется как есть.
 Copy-Item -LiteralPath $srcManifest -Destination $moduleDir
-$format = Join-Path $SourceDir 'EdtWorktree.format.ps1xml'
-if (Test-Path -LiteralPath $format) { Copy-Item -LiteralPath $format -Destination $moduleDir }
 $binDir = Join-Path $SourceDir 'bin'
 if (Test-Path -LiteralPath $binDir) { Copy-Item -LiteralPath $binDir -Destination $moduleDir -Recurse }
 

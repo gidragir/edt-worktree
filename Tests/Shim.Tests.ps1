@@ -114,11 +114,11 @@ Describe 'Постоянный shim edt' -Tag 'Slow' {
 
     It 'doctor: warn без shim, ok с shim' {
         Remove-Shim
-        $row = Test-EdtEnvironment | Where-Object Check -Eq 'shim'
-        $row.Status | Should -Be 'warn'
-        $row.Fix | Should -Be 'edt setup'
+        $row = InModuleScope EdtWorktree { Test-EdtEnvironment } | Where-Object Name -Eq 'shim'
+        $row.Status | Should -Be 'Warn'
+        $row.Hint | Should -Be 'edt setup'
         Install-Shim | Out-Null
-        (Test-EdtEnvironment | Where-Object Check -Eq 'shim').Status | Should -Be 'ok'
+        (InModuleScope EdtWorktree { Test-EdtEnvironment } | Where-Object Name -Eq 'shim').Status | Should -Be 'Ok'
     }
 
     It 'каталог shim по умолчанию не лежит в клоне 3.0 (LOCALAPPDATA\EdtWorktree)' {
@@ -134,17 +134,6 @@ Describe 'Постоянный shim edt' -Tag 'Slow' {
         }
         $dir | Should -Be (Join-Path $local 'Programs\EdtWorktree\bin')
         $dir | Should -Not -BeLike ((Join-Path $local 'EdtWorktree') + '\*')
-    }
-
-    It 'Test-EdtWtLegacyClone: .git и манифест в корне или в src\EdtWorktree' {
-        $base = Join-Path $script:UserHome 'клоны'
-        $a = Join-Path $base 'корень'; $b = Join-Path $base 'src-раскладка'; $c = Join-Path $base 'чужой'
-        New-Item -ItemType Directory -Path "$a\.git", "$b\.git", "$b\src\EdtWorktree", "$c\.git" -Force | Out-Null
-        Set-Content -LiteralPath "$a\EdtWorktree.psd1" -Value '@{}'
-        Set-Content -LiteralPath "$b\src\EdtWorktree\EdtWorktree.psd1" -Value '@{}'
-        & $script:M { param($p) Test-EdtWtLegacyClone -Path $p } $a | Should -BeTrue
-        & $script:M { param($p) Test-EdtWtLegacyClone -Path $p } $b | Should -BeTrue
-        & $script:M { param($p) Test-EdtWtLegacyClone -Path $p } $c | Should -BeFalse
     }
 
     It 'Install-EdtWtShim ставит shim, если выше лежит посторонний git-репозиторий (dotfiles в профиле)' {

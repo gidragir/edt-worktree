@@ -59,9 +59,12 @@
         }
         foreach ($rel in $script:Untracked) { & $script:Put $repo $rel "не в git $rel" }
         & $script:Git -C $repo update-index -q --refresh | Out-Null
-        & $script:m { param($n) $c = Get-EdtWtConfig
-            Add-Member -InputObject $c.projects -MemberType NoteProperty -Name $n -Value ([PSCustomObject]@{ ref_branch = 'develop'; cf_project = 'src/cf'; extensions = [string[]]@() })
-            Save-EdtWtConfig -Config $c | Out-Null } $name
+        & $script:m {
+            param($n)
+            $c = Get-EdtWtConfig
+            $c.projects[$n] = [EdtProjectDef]@{ name = $n; ref_branch = 'develop'; cf_project = 'src/cf'; extensions = [string[]]@() }
+            Save-EdtWtConfig -Config $c | Out-Null
+        } $name
         [pscustomobject]@{ Name = $name; Repo = $repo }
     }
     # Создаёт worktree; возвращает путь и журнал (вывод Write-Host).

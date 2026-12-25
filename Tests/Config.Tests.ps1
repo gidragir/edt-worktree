@@ -12,7 +12,7 @@ AfterAll {
 }
 Describe 'Конфигурация EdtWorktree v3' {
     BeforeEach {
-        Remove-Item -LiteralPath $script:CfgPath, "$script:CfgPath.v2.bak" -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $script:CfgPath -Force -ErrorAction SilentlyContinue
     }
 
     Context 'Чтение' {
@@ -37,7 +37,7 @@ Describe 'Конфигурация EdtWorktree v3' {
             $cfg.paths.worktrees_root | Should -Not -BeNullOrEmpty
             $cfg.edt.timeout_sec | Should -Be 7200
             $cfg.mcp.port_range | Should -Be '32911-32999'
-            $cfg.custom.x | Should -Be 1
+            $cfg.extra['custom']['x'] | Should -Be 1
         }
 
         It 'битый JSON: понятная ошибка, файл не перезаписан' {
@@ -63,24 +63,24 @@ Describe 'Конфигурация EdtWorktree v3' {
             foreach ($body in '{ broken', '[]', '"x"') {
                 [IO.File]::WriteAllText($script:CfgPath, $body)
                 $before = [IO.File]::ReadAllBytes($script:CfgPath)
-                { Set-EdtConfig -Key edt.max_heap -Value 8g -Confirm:$false } | Should -Throw '*Конфиг повреждён*'
-                { Invoke-EdtSetup } | Should -Throw '*Конфиг повреждён*'
+                { & $m { Set-EdtConfig -Key edt.max_heap -Value 8g -Confirm:$false } } | Should -Throw '*Конфиг повреждён*'
+                { & $m { Invoke-EdtSetup } } | Should -Throw '*Конфиг повреждён*'
                 { & $m { Save-EdtWtConfig -Config (Get-EdtWtConfig) } } | Should -Throw '*Конфиг повреждён*'
                 [IO.File]::ReadAllBytes($script:CfgPath) | Should -Be $before
             }
         }
         It 'Set-EdtConfig сохраняет корректный mcp.port_range и сбрасывает через null' {
-            Set-EdtConfig -Key mcp.port_range -Value '33000-33050' -Confirm:$false
+            & $m { Set-EdtConfig -Key mcp.port_range -Value '33000-33050' -Confirm:$false }
             (& $m { Get-EdtWtConfig }).mcp.port_range | Should -Be '33000-33050'
-            Set-EdtConfig -Key mcp.port_range -Value 'null' -Confirm:$false
+            & $m { Set-EdtConfig -Key mcp.port_range -Value 'null' -Confirm:$false }
             (& $m { Get-EdtWtConfig }).mcp.port_range | Should -Be '32911-32999'
         }
 
         It 'Set-EdtConfig отклоняет недопустимый mcp.port_range' {
-            { Set-EdtConfig -Key mcp.port_range -Value '80-90' -Confirm:$false } | Should -Throw '*диапазон*'
-            { Set-EdtConfig -Key mcp.port_range -Value '33050-33000' -Confirm:$false } | Should -Throw '*диапазон*'
-            { Set-EdtConfig -Key mcp.port_range -Value 'abc' -Confirm:$false } | Should -Throw '*диапазон*'
-            { Set-EdtConfig -Key mcp.port_range -Value '33000-70000' -Confirm:$false } | Should -Throw '*диапазон*'
+            { & $m { Set-EdtConfig -Key mcp.port_range -Value '80-90' -Confirm:$false } } | Should -Throw '*диапазон*'
+            { & $m { Set-EdtConfig -Key mcp.port_range -Value '33050-33000' -Confirm:$false } } | Should -Throw '*диапазон*'
+            { & $m { Set-EdtConfig -Key mcp.port_range -Value 'abc' -Confirm:$false } } | Should -Throw '*диапазон*'
+            { & $m { Set-EdtConfig -Key mcp.port_range -Value '33000-70000' -Confirm:$false } } | Should -Throw '*диапазон*'
         }
     }
 
@@ -95,17 +95,6 @@ Describe 'Конфигурация EdtWorktree v3' {
             $j.git.remote | Should -Be 'origin'
         }
 
-        It 'слияние не принимает строку, обёрнутую в PSObject, за объект (Join-Path в значениях)' {
-            $wrapped = Join-Path $script:Root 'a'
-            $wrapped -is [PSCustomObject] | Should -BeTrue   # условие воспроизведения на любой версии pwsh
-            $merged = & $m {
-                param($w)
-                $base = [PSCustomObject]@{ paths = [PSCustomObject]@{ repos_root = $w } }
-                $over = [PSCustomObject]@{ paths = [PSCustomObject]@{ repos_root = $w } }
-                Merge-EdtWtConfigObject -Base $base -Override $over
-            } $wrapped
-            [string]$merged.paths.repos_root | Should -Be ([string]$wrapped)
-        }
         It 'пишет UTF-8 без BOM и возвращает путь' {
             $saved = & $m { Save-EdtWtConfig -Config (New-EdtWtDefaultConfig) }
             $saved | Should -Be $script:CfgPath
@@ -143,12 +132,10 @@ Describe 'Конфигурация EdtWorktree v3' {
     }
 
     Context 'Безопасность Set-StrictMode и пустые коллекции' {
-        It 'Get-EdtWtProperty не выбрасывает исключение для пустого объекта' {
-            $empty = [PSCustomObject]@{}
-            $val = & $m {
-                param($o) Get-EdtWtProperty $o 'missing' 'default_val'
-            } $empty
-            $val | Should -Be 'default_val'
+        It 'Get-EdtConfig и ConvertTo-EdtWtConfig не выбрасывают исключение для пустого конфига' {
+            $cfg = & $m { ConvertTo-EdtWtConfig -Data @{} }
+            $cfg.projects.Count | Should -Be 0
+            (& $m { Get-EdtConfig -Key 'edt.max_heap' }) | Should -BeNullOrEmpty
         }
 
         It 'Resolve-EdtWtTarget не падает при отсутствии проектов в реестре' {

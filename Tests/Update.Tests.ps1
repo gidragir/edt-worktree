@@ -100,8 +100,12 @@ Describe 'Update-EdtWtReference' -Tag 'Slow' {
             $c.paths.worktrees_root = $repos
             $c.paths.workspaces_root = $wss
             $c.edt.cli_path = 'C:\Program Files\1C\1CE\components\1cedtcli.bat'
-            $def = [PSCustomObject]@{ ref_branch = 'develop'; cf_project = 'src/cf'; extensions = [string[]]@() }
-            Add-Member -InputObject $c.projects -MemberType NoteProperty -Name 'p' -Value $def
+            $c.projects['p'] = [EdtProjectDef]@{
+                name       = 'p'
+                ref_branch = 'develop'
+                cf_project = 'src/cf'
+                extensions = [string[]]@()
+            }
             Save-EdtWtConfig -Config $c | Out-Null
         } $script:Repos $script:Wss
     }
@@ -116,7 +120,9 @@ Describe 'Update-EdtWtReference' -Tag 'Slow' {
         $dirty = Join-Path $script:Repo 'dirty.txt'
         Set-Content -LiteralPath $dirty -Value 'x'
         try {
-            $report = @(Update-EdtWtReference -Project 'p' -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+            $report = @(InModuleScope EdtWorktree {
+                Update-EdtWtReference -Project 'p' -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }
+            })
         } finally {
             Remove-Item -LiteralPath $dirty -Force
         }
@@ -131,7 +137,9 @@ Describe 'Update-EdtWtReference' -Tag 'Slow' {
         git -C $script:Other add -A
         git -C $script:Other -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q -m 'next'
         git -C $script:Other push -q origin develop
-        $report = @(Update-EdtWtReference -Project 'p' -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+        $report = @(InModuleScope EdtWorktree {
+            Update-EdtWtReference -Project 'p' -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }
+        })
         $report[0].Status | Should -Be 'updated'
         Test-Path -LiteralPath (Join-Path $script:Repo 'n.txt') | Should -BeTrue
         Should -Invoke Invoke-EdtWorktreeWarmup -ModuleName EdtWorktree -Times 1 -Exactly -ParameterFilter { $ProjectName -eq 'p' -and $SkipGit }
@@ -143,11 +151,15 @@ Describe 'Update-EdtWtReference' -Tag 'Slow' {
         $stampFile = Join-Path $ref '.edtwt-reference.json'
         [ordered]@{ branch = 'develop'; commit = (git -C $script:Repo rev-parse HEAD) } | ConvertTo-Json | Set-Content -LiteralPath $stampFile -Encoding UTF8
         try {
-            $report = @(Update-EdtWtReference -Project 'p' -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+            $report = @(InModuleScope EdtWorktree {
+                Update-EdtWtReference -Project 'p' -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }
+            })
             $report[0].Status | Should -Be 'current'
             Should -Invoke Invoke-EdtWorktreeWarmup -ModuleName EdtWorktree -Times 0 -Exactly
 
-            $forced = @(Update-EdtWtReference -Project 'p' -SkipGit -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+            $forced = @(InModuleScope EdtWorktree {
+                Update-EdtWtReference -Project 'p' -SkipGit -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }
+            })
             $forced[0].Status | Should -Be 'updated'
         } finally {
             Remove-Item -LiteralPath $stampFile -Force
@@ -158,7 +170,9 @@ Describe 'Update-EdtWtReference' -Tag 'Slow' {
         Mock -ModuleName EdtWorktree -CommandName Get-EdtWtWorkspaceProcesses -MockWith {
             @([PSCustomObject]@{ Name = '1cedt.exe'; ProcessId = 9 })
         }
-        $report = @(Update-EdtWtReference -Project 'p' -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+        $report = @(InModuleScope EdtWorktree {
+            Update-EdtWtReference -Project 'p' -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }
+        })
         $report[0].Status | Should -Be 'skipped'
         $report[0].Detail | Should -BeLike '*Эталон занят*1cedt.exe:9*'
         Should -Invoke Stop-Process -ModuleName EdtWorktree -Times 0 -Exactly
@@ -166,18 +180,22 @@ Describe 'Update-EdtWtReference' -Tag 'Slow' {
     }
 
     It 'сообщает о проекте, которого нет в реестре' {
-        $report = @(Update-EdtWtReference -Project 'no-such-project' -WhatIf 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+        $report = @(InModuleScope EdtWorktree {
+            Update-EdtWtReference -Project 'no-such-project' -WhatIf 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }
+        })
         $report[0].Status | Should -Be 'skipped'
         $report[0].Detail | Should -BeLike '*не зарегистрирован*'
     }
 
     It 'возвращает отчёт с длительностью по каждому проекту' {
-        $report = @(Update-EdtWtReference -Project 'p' -SkipGit -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+        $report = @(InModuleScope EdtWorktree {
+            Update-EdtWtReference -Project 'p' -SkipGit -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }
+        })
         $report[0].PSObject.Properties.Name | Should -Contain 'Seconds'
     }
 
     It 'ключей -Validate и -MaxHeap у update больше нет' {
-        $p = (Get-Command Update-EdtWtReference).Parameters.Keys
+        $p = InModuleScope EdtWorktree { (Get-Command Update-EdtWtReference).Parameters.Keys }
         foreach ($k in 'Validate', 'MaxHeap') { $p | Should -Not -Contain $k }
     }
 }
@@ -209,7 +227,7 @@ Describe 'Update-EdtSelf по виду установки' -Tag 'Slow' {
         New-Item -ItemType Directory -Path $script:Link | Out-Null
         Mock -ModuleName EdtWorktree -CommandName Get-EdtWtGalleryInstall -MockWith { $true }
         Mock -ModuleName EdtWorktree -CommandName Update-PSResource -MockWith { }
-        Update-EdtSelf -Confirm:$false 6>$null
+        InModuleScope EdtWorktree { Update-EdtSelf -Confirm:$false 6>$null }
         Should -Invoke Update-PSResource -ModuleName EdtWorktree -Times 1 -Exactly
         Should -Invoke Import-Module -ModuleName EdtWorktree -Times 1 -Exactly
     }
@@ -222,7 +240,7 @@ Describe 'Update-EdtSelf по виду установки' -Tag 'Slow' {
         Mock -ModuleName EdtWorktree -CommandName Invoke-WebRequest -MockWith {
             Set-Content -LiteralPath $OutFile -Value "param([switch]`$NoSetup) Set-Content -LiteralPath '$marker' -Value `"NoSetup=`$NoSetup`""
         }
-        Update-EdtSelf -Confirm:$false 6>$null
+        InModuleScope EdtWorktree { Update-EdtSelf -Confirm:$false 6>$null }
         Should -Invoke Invoke-WebRequest -ModuleName EdtWorktree -Times 1 -Exactly -ParameterFilter { $Uri -eq 'https://example.invalid/rel/install.ps1' }
         (Get-Content -LiteralPath $marker -Raw).Trim() | Should -Be 'NoSetup=True'
     }
@@ -242,7 +260,7 @@ Describe 'Update-EdtSelf по виду установки' -Tag 'Slow' {
         git -C $other add -A | Out-Null
         git -C $other -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q -m 'next' | Out-Null
         git -C $other push -q origin develop
-        Update-EdtSelf -Confirm:$false 6>$null
+        InModuleScope EdtWorktree { Update-EdtSelf -Confirm:$false 6>$null }
         Test-Path -LiteralPath (Join-Path $r.RepoPath 'new.txt') | Should -BeTrue
         Should -Invoke Import-Module -ModuleName EdtWorktree -Times 1 -Exactly -ParameterFilter { $Name -like '*src\EdtWorktree\EdtWorktree.psd1' }
     }
@@ -253,20 +271,19 @@ Describe 'Update-EdtSelf по виду установки' -Tag 'Slow' {
         New-Item -ItemType Directory -Path $src -Force | Out-Null
         New-Item -ItemType Junction -Path $script:Link -Target $src | Out-Null
         Mock -ModuleName EdtWorktree -CommandName Get-Command -ParameterFilter { $Name -eq 'git' } -MockWith { $null }
-        { Update-EdtSelf -Confirm:$false } | Should -Throw '*git не найден в PATH. Установите: winget install Git.Git*'
+        { InModuleScope EdtWorktree { Update-EdtSelf -Confirm:$false } } | Should -Throw '*git не найден в PATH. Установите: winget install Git.Git*'
     }
 
-    It 'Legacy: просит переустановить командой из релиза' {
-        $r = New-EdtWtTestRepo -Root $script:TestCfg.Root -Name 'updLegacy'
-        New-Item -ItemType Junction -Path $script:Link -Target $r.RepoPath | Out-Null
-        { Update-EdtSelf -Confirm:$false } | Should -Throw '*releases/latest/download/install.ps1*'
+    It 'EdtInstallKind содержит только Gallery, Zip и Dev (без Legacy)' {
+        $names = InModuleScope EdtWorktree { [Enum]::GetNames([EdtInstallKind]) }
+        $names | Should -Be @('Gallery', 'Zip', 'Dev')
     }
 
     It '-WhatIf не выполняет обновление' {
         New-Item -ItemType Directory -Path $script:Link | Out-Null
         Mock -ModuleName EdtWorktree -CommandName Get-EdtWtGalleryInstall -MockWith { $true }
         Mock -ModuleName EdtWorktree -CommandName Update-PSResource -MockWith { }
-        Update-EdtSelf -WhatIf 6>$null
+        InModuleScope EdtWorktree { Update-EdtSelf -WhatIf 6>$null }
         Should -Invoke Update-PSResource -ModuleName EdtWorktree -Times 0 -Exactly
     }
 }

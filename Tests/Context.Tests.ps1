@@ -21,8 +21,12 @@
         $c.paths.worktrees_root = $wts
         $c.paths.workspaces_root = $wss
         $c.edt.cli_path = 'C:\Program Files\1C\1CE\components\1cedtcli.bat'
-        $def = [PSCustomObject]@{ ref_branch = 'develop'; cf_project = 'src/cf'; extensions = [string[]]@('src/cfe_a') }
-        Add-Member -InputObject $c.projects -MemberType NoteProperty -Name 'proj' -Value $def
+        $c.projects['proj'] = [EdtProjectDef]@{
+            name       = 'proj'
+            ref_branch = 'develop'
+            cf_project = 'src/cf'
+            extensions = [string[]]@('src/cfe_a')
+        }
         Save-EdtWtConfig -Config $c | Out-Null
     } $script:Repos $script:Wts $script:Wss
 
@@ -90,33 +94,33 @@ Describe 'Get-EdtWtContext' {
     }
 
     It 'эталонная ветка берётся из проекта' {
-        (Get-EdtWtContext -Path $script:Repo).RefBranch | Should -Be 'develop'
+        (& $script:m { param($p) Get-EdtWtContext -Path $p } $script:Repo).Project.ref_branch | Should -Be 'develop'
     }
     It 'в worktree: проект, пути, расширения и эталон' {
-        $c = Get-EdtWtContext -Path $script:WtPath2
-        $c.ProjectId | Should -Be 'proj'
+        $c = & $script:m { param($p) Get-EdtWtContext -Path $p } $script:WtPath2
+        $c.ProjectName | Should -Be 'proj'
         $c.Branch | Should -Be 'feature/T-2'
-        $c.WorktreeId | Should -Be 'feature-T-2'
+        $c.WorktreeName | Should -Be 'feature-T-2'
         $c.Extensions | Should -Be @('src/cfe_a')
         $c.CfProject | Should -Be 'src/cf'
-        $c.ReferenceWsDir | Should -Be (Join-Path $script:Wss 'proj\_reference')
+        $c.ReferenceDir | Should -Be (Join-Path $script:Wss 'proj\_reference')
         $c.WorkspaceDir | Should -Be (Join-Path $script:Wss 'proj\feature-T-2')
-        & $script:Same $c.RepoPath $script:Repo | Should -BeTrue
-        $c.EdtCliPath | Should -Be 'C:\Program Files\1C\1CE\components\1cedtcli.bat'
+        & $script:Same $c.CloneDir $script:Repo | Should -BeTrue
+        $c.Config.edt.cli_path | Should -Be 'C:\Program Files\1C\1CE\components\1cedtcli.bat'
         $c.PSObject.Properties.Name | Should -Not -Contain 'ReferenceBranch'
         $c.PSObject.Properties.Name | Should -Not -Contain 'ActiveExtensions'
     }
     It 'незарегистрированный клон - ошибка с командой регистрации' {
-        { Get-EdtWtContext -Path (Join-Path $script:Repos 'other') } | Should -Throw '*edt project add other*'
+        { & $script:m { param($p) Get-EdtWtContext -Path $p } (Join-Path $script:Repos 'other') } | Should -Throw '*edt project add other*'
     }
     It '-ProjectName без пути берёт клон из repos_root' {
         Push-Location -LiteralPath $script:Root
-        try { (Get-EdtWtContext -ProjectName 'proj').ProjectId | Should -Be 'proj' } finally { Pop-Location }
+        try { (& $script:m { Get-EdtWtContext -ProjectName 'proj' }).ProjectName | Should -Be 'proj' } finally { Pop-Location }
     }
     It 'каталог вне repos_root - понятная ошибка' {
         $plain = Join-Path $script:Root 'plain2'
         New-Item -ItemType Directory -Path $plain -Force | Out-Null
-        { Get-EdtWtContext -Path $plain } | Should -Throw '*repos_root*'
+        { & $script:m { param($p) Get-EdtWtContext -Path $p } $plain } | Should -Throw '*repos_root*'
     }
 }
 
@@ -172,10 +176,10 @@ Describe 'New-EdtWtWorktree' {
 }
 
 Describe 'Get-EdtWtContext: авто-куча' {
-    It 'без edt.max_heap в JvmArgs нет жёсткого -Xmx (кучу подберёт Resolve-EdtWtJvmArgs)' {
-        (Get-EdtWtContext -Path $script:Repo).JvmArgs | Should -Not -Match '-Xmx'
+    It 'без edt.max_heap в Config.edt нет жёсткого max_heap (кучу подберёт Resolve-EdtWtJvmArgs)' {
+        (& $script:m { param($p) Get-EdtWtContext -Path $p } $script:Repo).Config.edt.max_heap | Should -BeNullOrEmpty
     }
-    It 'без edt.gui_max_heap GuiMaxHeap пуст' {
-        (Get-EdtWtContext -Path $script:Repo).GuiMaxHeap | Should -BeNullOrEmpty
+    It 'без edt.gui_max_heap gui_max_heap пуст' {
+        (& $script:m { param($p) Get-EdtWtContext -Path $p } $script:Repo).Config.edt.gui_max_heap | Should -BeNullOrEmpty
     }
 }

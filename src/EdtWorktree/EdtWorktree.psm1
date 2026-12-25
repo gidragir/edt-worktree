@@ -1,37 +1,40 @@
 ﻿# ==============================================================================
-# EdtWorktree - управление рабочими областями 1C:EDT для git worktree
+# EdtWorktree v5.0 - управление рабочими областями 1C:EDT для git worktree
 # ==============================================================================
-# Загрузчик модуля: переменные модуля и подключение функций по маске.
-# Логика лежит в Private/<Подсистема>/ и Public/ по файлу на функцию.
+# Единый загрузчик модуля: константы и строгий порядок слоёв:
+# Classes -> Services -> Commands -> Cli -> Public
 # ==============================================================================
 
 Set-StrictMode -Version Latest
 
 $script:EdtWtModuleRoot = $PSScriptRoot
-# Отметка сборки эталона в корне его рабочей области: ветка, коммит, время.
-# В рабочие области веток не копируется.
+
+# Константы структуры эталона и блокировок (единственный владелец).
+$script:EdtWtReferenceDirName = '_reference'
+$script:EdtWtReferenceBuildingSuffix = '.building'
+$script:EdtWtReferencePreviousSuffix = '.previous'
+$script:EdtWtReferenceFailedSuffix = '.failed'
+$script:EdtWtWarmupLockName = '.edtwt-warmup.lock'
+
+# Отметки в корне рабочей области эталона (в ветки не копируются).
 $script:EdtWtReferenceStampName = '.edtwt-reference.json'
-# Даты файлов клона, из которых собран эталон; лежит там же, в ветки не копируется.
 $script:EdtWtSourceTimesName = '.edtwt-source-times.tsv'
-# Результат validate при прогреве; веткам не нужен.
 $script:EdtWtValidationReportName = 'warmup_validation.tsv'
-# Пользовательские настройки IDE: тема, шрифты, цвета, раскладка горячих клавиш,
-# настройки редактора BSL. Всё это Eclipse хранит per-workspace в .prefs-файлах,
-# поэтому каждая новая рабочая область стартует с настройками по умолчанию.
-# Файлы, привязанные к конкретному проекту (инфобазы, публикации, серверы,
-# порты MCP), сюда намеренно не входят.
+
+# Портативные настройки IDE, переносимые между рабочими областями.
+# Порты MCP, инфобазы и публикации сюда намеренно не входят.
 $script:EdtWtPortablePrefs = @(
-    'org.eclipse.ui.workbench.prefs'              # шрифты, цвета, горячие клавиши, декораторы
+    'org.eclipse.ui.workbench.prefs'
     'org.eclipse.ui.prefs'
     'org.eclipse.ui.ide.prefs'
     'org.eclipse.ui.editors.prefs'
     'org.eclipse.ui.navigator.prefs'
     'org.eclipse.ui.genericeditor.prefs'
-    'org.eclipse.e4.ui.css.swt.theme.prefs'       # тема оформления
+    'org.eclipse.e4.ui.css.swt.theme.prefs'
     'org.eclipse.e4.ui.workbench.renderers.swt.prefs'
     'org.eclipse.egit.ui.prefs'
     'com._1c.g5.v8.dt.theming.ui.prefs'
-    'com._1c.g5.v8.dt.bsl.ui.prefs'               # редактор встроенного языка
+    'com._1c.g5.v8.dt.bsl.ui.prefs'
     'com._1c.g5.v8.dt.compare.ui.prefs'
     'com._1c.g5.v8.dt.navigator.ui.navigator.prefs'
     'com._1c.g5.v8.dt.right.ql.ui.prefs'
@@ -40,25 +43,44 @@ $script:EdtWtPortablePrefs = @(
     'com.e1c.edt.ai.ui.prefs'
 )
 
-# Функции подключаются по маске: список файлов здесь не хранится.
-# Порядок (Private, Public, Completers; внутри - по полному пути) детерминирован;
-# функции вызываются только после загрузки модуля, так что порядок на работу не влияет.
 # <build:files>
-foreach ($dir in 'Private', 'Public', 'Completers') {
-    $dirPath = Join-Path $PSScriptRoot $dir
-    if (-not (Test-Path -LiteralPath $dirPath)) { continue }
-    foreach ($file in Get-ChildItem -LiteralPath $dirPath -Recurse -File -Filter *.ps1 | Sort-Object FullName) {
-        try {
-            . $file.FullName
-        } catch {
-            $relative = $file.FullName.Substring($PSScriptRoot.Length).TrimStart('\', '/')
-            throw "Не удалось загрузить ${relative}: $($_.Exception.Message)"
-        }
+$script:EdtWtLoadFiles = @(
+    'Classes\Types.ps1'
+    'Classes\Exceptions.ps1'
+    'Services\Common.ps1'
+    'Services\Interaction.ps1'
+    'Services\Git.ps1'
+    'Services\Config.ps1'
+    'Services\Eclipse.ps1'
+    'Services\Edt.ps1'
+    'Services\Project.ps1'
+    'Services\Workspace.ps1'
+    'Services\Mcp.ps1'
+    'Services\Install.ps1'
+    'Commands\Worktree.ps1'
+    'Commands\Warmup.ps1'
+    'Commands\Project.ps1'
+    'Commands\Config.ps1'
+    'Commands\Mcp.ps1'
+    'Commands\Vrunner.ps1'
+    'Commands\Self.ps1'
+    'Cli\CommandTable.ps1'
+    'Cli\Parser.ps1'
+    'Cli\Output.ps1'
+    'Cli\Help.ps1'
+    'Cli\Completers.ps1'
+    'Public\Invoke-EdtCommand.ps1'
+)
+foreach ($rel in $script:EdtWtLoadFiles) {
+    $filePath = Join-Path $PSScriptRoot $rel
+    try {
+        . $filePath
+    } catch {
+        throw "Не удалось загрузить ${rel}: $($_.Exception.Message)"
     }
 }
 # </build:files>
 
-# Единственное короткое имя: подкоманды вместо отдельных команд.
 Set-Alias -Name edt -Value Invoke-EdtCommand
 
 Register-EdtWtCompleters

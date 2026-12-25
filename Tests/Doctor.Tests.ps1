@@ -2,6 +2,8 @@
     . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
     $script:TestCfg = Enter-EdtWtTestConfig
     Import-Module (Get-EdtWtTestModulePath) -Force
+    $script:m = Get-Module EdtWorktree
+    function script:Invoke-Doctor { & $script:m { Test-EdtEnvironment } }
 }
 
 AfterAll {
@@ -33,103 +35,94 @@ Describe 'Test-EdtEnvironment (edt doctor)' {
         [IO.File]::WriteAllText($script:TestCfg.Path, ($cfg | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
     }
 
-    It 'клон на чужой ветке - error с командой switch' {
+    It 'клон на чужой ветке - Fail с командой switch' {
         New-EdtWtTestRepo -Root $script:R -Name 'p' -Branch 'main' -Projects @{ 'src/cf' = 'Configuration' } | Out-Null
         Set-DoctorConfig -Projects @{ p = @{ ref_branch = 'develop'; cf_project = 'src/cf'; extensions = @() } }
-        $row = Test-EdtEnvironment | Where-Object { $_.Check -match 'ветка' -and $_.Status -eq 'error' }
-        $row.Fix | Should -Match 'switch develop'
+        $row = Invoke-Doctor | Where-Object { $_.Name -match 'ветка' -and $_.Status -eq 'Fail' }
+        $row.Hint | Should -Match 'switch develop'
     }
 
-    It 'новое расширение - warn с edt project ext' {
+    It 'новое расширение - Warn с edt project ext' {
         New-EdtWtTestRepo -Root $script:R -Name 'p' -Branch 'main' -Projects @{ 'src/cf' = 'Configuration'; 'src/cfe_ad' = 'Extension' } | Out-Null
         Set-DoctorConfig -Projects @{ p = @{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = @() } }
-        $row = Test-EdtEnvironment | Where-Object Fix -Match '^edt project ext p$'
-        $row.Status | Should -Be 'warn'
+        $row = Invoke-Doctor | Where-Object Hint -Match '^edt project ext p$'
+        $row.Status | Should -Be 'Warn'
     }
 
-    It 'рабочее расширение отсутствует на диске - warn с -имя' {
+    It 'рабочее расширение отсутствует на диске - Warn с -имя' {
         New-EdtWtTestRepo -Root $script:R -Name 'p' -Branch 'main' -Projects @{ 'src/cf' = 'Configuration' } | Out-Null
         Set-DoctorConfig -Projects @{ p = @{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = @('src/cfe_gone') } }
-        $row = Test-EdtEnvironment | Where-Object Fix -Match '^edt project ext p -cfe_gone$'
-        $row.Status | Should -Be 'warn'
+        $row = Invoke-Doctor | Where-Object Hint -Match '^edt project ext p -cfe_gone$'
+        $row.Status | Should -Be 'Warn'
     }
 
-    It 'нет эталона - warn с edt warmup' {
+    It 'нет эталона - Warn с edt warmup' {
         New-EdtWtTestRepo -Root $script:R -Name 'p' -Branch 'main' -Projects @{ 'src/cf' = 'Configuration' } | Out-Null
         Set-DoctorConfig -Projects @{ p = @{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = @() } }
-        $row = Test-EdtEnvironment | Where-Object Fix -Eq 'edt warmup p'
-        $row.Status | Should -Be 'warn'
+        $row = Invoke-Doctor | Where-Object Hint -Eq 'edt warmup p'
+        $row.Status | Should -Be 'Warn'
     }
 
-    It 'старый _reference_preprod - warn с пояснением про переименование' {
-        New-EdtWtTestRepo -Root $script:R -Name 'p' -Branch 'main' -Projects @{ 'src/cf' = 'Configuration' } | Out-Null
-        New-Item -ItemType Directory -Path (Join-Path $script:S 'p\_reference_preprod') -Force | Out-Null
+    It 'нет клона - Fail' {
         Set-DoctorConfig -Projects @{ p = @{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = @() } }
-        $row = Test-EdtEnvironment | Where-Object Fix -Eq 'edt warmup p'
-        $row.Status | Should -Be 'warn'
-        $row.Detail | Should -Match '_reference_preprod'
+        @(Invoke-Doctor | Where-Object { $_.Name -match 'клон' -and $_.Status -eq 'Fail' }).Count | Should -BeGreaterThan 0
     }
 
-    It 'нет клона - error' {
-        Set-DoctorConfig -Projects @{ p = @{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = @() } }
-        @(Test-EdtEnvironment | Where-Object { $_.Check -match 'клон' -and $_.Status -eq 'error' }).Count | Should -BeGreaterThan 0
-    }
-
-    It 'нет проектов - warn с edt project add' {
+    It 'нет проектов - Warn с edt project add' {
         Set-DoctorConfig
-        (Test-EdtEnvironment | Where-Object Fix -Eq 'edt project add').Status | Should -Be 'warn'
+        (Invoke-Doctor | Where-Object Hint -Eq 'edt project add').Status | Should -Be 'Warn'
     }
 
-    It 'несуществующий путь paths.* - error с edt setup' {
+    It 'несуществующий путь paths.* - Fail с edt setup' {
         Set-DoctorConfig
         Remove-Item -LiteralPath $script:W -Force
-        $row = Test-EdtEnvironment | Where-Object { $_.Check -match 'worktrees_root' }
-        $row.Status | Should -Be 'error'
-        $row.Fix | Should -Be 'edt setup'
+        $row = Invoke-Doctor | Where-Object { $_.Name -match 'worktrees_root' }
+        $row.Status | Should -Be 'Fail'
+        $row.Hint | Should -Be 'edt setup'
     }
 
-    It 'EDT не найден - error' {
+    It 'EDT не найден - Fail' {
         Mock -ModuleName EdtWorktree Find-EdtWtCli { @() }
         Set-DoctorConfig
-        (Test-EdtEnvironment | Where-Object Check -Match 'EDT$').Status | Should -Be 'error'
+        (Invoke-Doctor | Where-Object Name -Match 'EDT$').Status | Should -Be 'Fail'
     }
 
-    It 'JVM none - warn, иначе ok с причиной в Detail' {
+    It 'JVM none - Warn, иначе Ok с причиной в Detail' {
         Set-DoctorConfig
-        $ok = Test-EdtEnvironment | Where-Object Check -Match 'JVM'
-        $ok.Status | Should -Be 'ok'
+        $ok = Invoke-Doctor | Where-Object Name -Match 'JVM'
+        $ok.Status | Should -Be 'Ok'
         $ok.Detail | Should -Match 'scan'
         $ok.Detail | Should -Match 'jvm\.dll'
         Mock -ModuleName EdtWorktree Resolve-EdtWtGuiJvm { [pscustomobject]@{ Path = $null; Reason = 'none' } }
-        (Test-EdtEnvironment | Where-Object Check -Match 'JVM').Status | Should -Be 'warn'
+        (Invoke-Doctor | Where-Object Name -Match 'JVM').Status | Should -Be 'Warn'
     }
 
-    It 'edt.vm_path без jvm.dll - warn с путём и edt config set' {
+    It 'edt.vm_path без jvm.dll - Warn с путём и edt config set' {
         $bad = Join-Path $script:Root 'nojdk'
         Set-DoctorConfig -Edt @{ vm_path = $bad }
-        $row = Test-EdtEnvironment | Where-Object Check -Match 'vm_path'
-        $row.Status | Should -Be 'warn'
+        $row = Invoke-Doctor | Where-Object Name -Match 'vm_path'
+        $row.Status | Should -Be 'Warn'
         $row.Detail | Should -Match ([regex]::Escape($bad))
-        $row.Fix | Should -Match 'edt config set edt\.vm_path'
+        $row.Hint | Should -Match 'edt config set edt\.vm_path'
     }
 
-    It 'повреждённый конфиг - одна строка error, без исключения' {
+    It 'повреждённый конфиг - одна строка Fail, без исключения' {
         [IO.File]::WriteAllText($script:TestCfg.Path, '{ not json', [Text.UTF8Encoding]::new($false))
-        $rows = @(Test-EdtEnvironment)
+        $rows = @(Invoke-Doctor)
         $rows.Count | Should -Be 1
-        $rows[0].Status | Should -Be 'error'
-        $rows[0].Fix | Should -Match 'edt setup'
+        $rows[0].Status | Should -Be 'Fail'
+        $rows[0].Hint | Should -Match 'edt setup'
     }
 
-    It 'сбой проверки проекта или JVM - строка error, без исключения' {
+    It 'сбой проверки проекта или JVM - строка Fail, без исключения' {
         New-EdtWtTestRepo -Root $script:R -Name 'p' -Branch 'main' -Projects @{ 'src/cf' = 'Configuration' } | Out-Null
         Set-DoctorConfig -Projects @{ p = @{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = @() } }
         Mock -ModuleName EdtWorktree Get-EdtWtUnusedExtensions { throw 'boom-ext' }
         Mock -ModuleName EdtWorktree Resolve-EdtWtGuiJvm { throw 'boom-jvm' }
-        $rows = @(Test-EdtEnvironment)
-        ($rows | Where-Object Detail -Match 'boom-ext').Status | Should -Be 'error'
-        ($rows | Where-Object Detail -Match 'boom-jvm').Status | Should -Be 'error'
-        @($rows | Where-Object Check -Match 'paths\.').Count | Should -Be 3
+        $rows = @(Invoke-Doctor)
+        ($rows | Where-Object Detail -Match 'boom-ext').Status | Should -Be 'Fail'
+        ($rows | Where-Object Detail -Match 'boom-jvm').Status | Should -Be 'Fail'
+        @($rows | Where-Object Name -Match 'paths\.').Count | Should -Be 3
     }
 
     Context 'порты MCP' {
@@ -142,19 +135,19 @@ Describe 'Test-EdtEnvironment (edt doctor)' {
                 New-Item -ItemType Directory -Force -Path $ws | Out-Null
                 if ($Port) { & (Get-Module EdtWorktree) { param($w, $p) Set-EdtWtMcpPort -WorkspaceDir $w -Port $p } $ws $Port }
             }
-            function script:Get-PortRow { Test-EdtEnvironment | Where-Object Check -Like 'порт MCP*' }
+            function script:Get-PortRow { Invoke-Doctor | Where-Object Name -Like 'порт MCP*' }
         }
 
-        It 'один порт у двух областей - warn с обеими областями и -McpPort auto' {
+        It 'один порт у двух областей - Warn с обеими областями и -McpPort auto' {
             Add-DoctorWs 'p\feature-a' 32911
             Add-DoctorWs 'q\feature-b' 32911
             Set-DoctorConfig
             $row = @(Get-PortRow)
             $row.Count | Should -Be 1
-            $row[0].Check | Should -Be 'порт MCP 32911'
-            $row[0].Status | Should -Be 'warn'
+            $row[0].Name | Should -Be 'порт MCP 32911'
+            $row[0].Status | Should -Be 'Warn'
             $row[0].Detail | Should -Match ([regex]::Escape('p\feature-a, q\feature-b'))
-            $row[0].Fix | Should -Match '-McpPort auto'
+            $row[0].Hint | Should -Match '-McpPort auto'
         }
 
         It 'разные порты, области без порта и эталоны _reference - без предупреждения' {
@@ -177,7 +170,7 @@ Describe 'Test-EdtEnvironment (edt doctor)' {
             Add-DoctorWs 'q\x' 32911
             Set-DoctorConfig -Projects @{ p = @{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = @() } }
 
-            $fix = @(Get-PortRow)[0].Fix
+            $fix = @(Get-PortRow)[0].Hint
             $fix | Should -BeExactly 'edt open p feature/T-1 -McpPort auto'
 
             $script:OpenedIn = $null
@@ -197,7 +190,7 @@ Describe 'Test-EdtEnvironment (edt doctor)' {
             Add-DoctorWs 'q\x' 32911
             Set-DoctorConfig -Projects @{ p = @{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = @() } }
 
-            $fix = @(Get-PortRow)[0].Fix
+            $fix = @(Get-PortRow)[0].Hint
             $fix | Should -BeExactly "cd `"$wt`"; edt open -McpPort auto"
 
             $script:OpenedIn = $null
@@ -216,32 +209,32 @@ Describe 'Test-EdtEnvironment (edt doctor)' {
             Add-DoctorWs 'q\x' 32911
             Set-DoctorConfig -Projects @{ p = @{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = @() } }
 
-            @(Get-PortRow)[0].Fix | Should -BeExactly "cd `"$wt`"; edt open -McpPort auto"
+            @(Get-PortRow)[0].Hint | Should -BeExactly "cd `"$wt`"; edt open -McpPort auto"
         }
 
         It 'mcp.port_range <Range> - <Status>' -TestCases @(
-            @{ Range = '99999-10'; Status = 'error' }
-            @{ Range = '80-90'; Status = 'error' }
-            @{ Range = '33000-32000'; Status = 'error' }
-            @{ Range = 'abc'; Status = 'error' }
-            @{ Range = '33000-33050'; Status = 'ok' }
+            @{ Range = '99999-10'; Status = 'Fail' }
+            @{ Range = '80-90'; Status = 'Fail' }
+            @{ Range = '33000-32000'; Status = 'Fail' }
+            @{ Range = 'abc'; Status = 'Fail' }
+            @{ Range = '33000-33050'; Status = 'Ok' }
         ) {
             param($Range, $Status)
             Set-DoctorConfig -Mcp @{ port_range = $Range }
-            $row = Test-EdtEnvironment | Where-Object Check -Eq 'mcp.port_range'
+            $row = Invoke-Doctor | Where-Object Name -Eq 'mcp.port_range'
             $row.Status | Should -Be $Status
-            if ($Status -eq 'error') { $row.Fix | Should -BeExactly 'edt config set mcp.port_range null' }
+            if ($Status -eq 'Fail') { $row.Hint | Should -BeExactly 'edt config set mcp.port_range null' }
         }
     }
 
-    It 'всё в порядке - ни одного error, конфиг не меняется' {
+    It 'всё в порядке - ни одного Fail, конфиг не меняется' {
         New-EdtWtTestRepo -Root $script:R -Name 'p' -Branch 'main' -Projects @{ 'src/cf' = 'Configuration'; 'src/cfe_ad' = 'Extension' } | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $script:S 'p\_reference') -Force | Out-Null
         Set-DoctorConfig -Projects @{ p = @{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = @('src/cfe_ad') } }
         $before = Get-Content -Raw -LiteralPath $script:TestCfg.Path
-        $rows = @(Test-EdtEnvironment)
-        @($rows | Where-Object Status -Eq 'error').Count | Should -Be 0
-        $rows[0].PSObject.Properties.Name | Should -Be @('Check', 'Status', 'Detail', 'Fix')
+        $rows = @(Invoke-Doctor)
+        @($rows | Where-Object Status -Eq 'Fail').Count | Should -Be 0
+        $rows[0].PSObject.Properties.Name | Should -Be @('Name', 'Status', 'Detail', 'Hint')
         Get-Content -Raw -LiteralPath $script:TestCfg.Path | Should -Be $before
     }
 }

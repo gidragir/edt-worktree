@@ -266,7 +266,8 @@ Describe 'Install-EdtWorktree из zip' -Tag 'Slow' {
         Should -Invoke Get-EdtWtInstallDownload -Times 1 -Exactly
         $srcVersion = (Import-PowerShellDataFile -LiteralPath (Join-Path $script:RepoRoot 'src\EdtWorktree\EdtWorktree.psd1')).ModuleVersion
         Test-Path -LiteralPath (Join-Path $mods "EdtWorktree\$srcVersion\EdtWorktree.psd1") | Should -BeTrue
-        Test-Path -LiteralPath (Join-Path $mods "EdtWorktree\$srcVersion\Private") | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $mods "EdtWorktree\$srcVersion\Services\Install.ps1") | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $mods "EdtWorktree\$srcVersion\Private") | Should -BeFalse
     }
 
     It 'форма scriptblock передаёт ключи в Install-EdtWorktree' {

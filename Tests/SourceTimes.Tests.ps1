@@ -43,7 +43,15 @@ Describe 'Даты исходников эталона' -Tag 'Slow' {
         & $script:Git -C $script:Repo worktree add -q -b "t-$id" $script:Wt develop
         $script:Ref = Join-Path $script:Root "ref $id"
         New-Item -ItemType Directory -Path $script:Ref | Out-Null
-        $script:Ctx = [PSCustomObject]@{ ProjectId = 'p'; RepoPath = $script:Repo; WorktreePath = $script:Wt; ReferenceWsDir = $script:Ref }
+        $script:Ctx = & $script:m {
+            param($repo, $wt, $ref)
+            [EdtContext]@{
+                ProjectName  = 'p'
+                CloneDir     = $repo
+                WorktreePath = $wt
+                ReferenceDir = $ref
+            }
+        } $script:Repo $script:Wt $script:Ref
         $script:Stamp = {
             param([datetime]$BuiltAt = (Get-Date))
             [ordered]@{ branch = 'develop'; commit = "$script:Commit"; built_at = $BuiltAt.ToString('o') } | ConvertTo-Json |
@@ -143,13 +151,20 @@ Describe 'Даты исходников эталона' -Tag 'Slow' {
         Set-Content -LiteralPath (Join-Path $script:Ref 'warmup_validation.tsv') -Value 'x'
         Set-Content -LiteralPath (Join-Path $script:Ref 'keep.txt') -Value 'x'
         $wsRoot = Join-Path $script:Root "ws $(Split-Path -Leaf $script:Wt)"
-        $ctx = [PSCustomObject]@{
-            ProjectId = 'p'; RepoPath = $script:Repo; RefBranch = 'develop'; WorktreePath = $script:Wt
-            ReferenceWsDir = $script:Ref; ProjectWsRoot = $wsRoot; WorkspaceDir = (Join-Path $wsRoot 'b')
-        }
+        $ctx = & $script:m {
+            param($repo, $wt, $ref, $ws)
+            [EdtContext]@{
+                ProjectName  = 'p'
+                Project      = [EdtProjectDef]@{ name = 'p'; ref_branch = 'develop' }
+                CloneDir     = $repo
+                WorktreePath = $wt
+                ReferenceDir = $ref
+                WorkspaceDir = $ws
+            }
+        } $script:Repo $script:Wt $script:Ref (Join-Path $wsRoot 'b')
         & $script:m { param($c) Initialize-EdtWtWorkspace -Context $c -Confirm:$false } $ctx 6>$null | Should -BeTrue
         & $script:MTime $script:Wt $script:Module | Should -Be $script:Old
-        (Get-ChildItem -LiteralPath $ctx.WorkspaceDir -Force).Name | Should -Be @('keep.txt')
+        (Get-ChildItem -LiteralPath $ctx.WorkspaceDir -File -Force).Name | Should -Be @('keep.txt')
 
         # Обжитая область: её EDT уже знает нынешние даты, менять их нельзя.
         $now = [datetime]::UtcNow

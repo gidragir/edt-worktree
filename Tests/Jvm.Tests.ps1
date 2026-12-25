@@ -313,21 +313,24 @@ Describe 'Invoke-EdtWorktreeAdd: перезапуск IDE' {
     }
 
     It 'перезапускает IDE через Start-EdtWtGui, а не Start-Process' {
-        $script:AddCtx = [pscustomobject]@{ WorkspaceDir = $script:Ws; WorktreePath = $script:Ws; ProjectId = 'p'; WorktreeId = 'w'; ReferenceWsDir = $script:Ws; EdtGuiPath = 'x' }
-        Mock -ModuleName EdtWorktree -CommandName Get-EdtWtContext -MockWith { $script:AddCtx }
-        Mock -ModuleName EdtWorktree -CommandName Find-EdtWtEdtProjects -MockWith { @() }
-        Mock -ModuleName EdtWorktree -CommandName Resolve-EdtWtExtensionRef -MockWith { 'cfe_a' }
-        Mock -ModuleName EdtWorktree -CommandName Get-EdtWtImportTargets -MockWith { [pscustomobject]@{ Targets = @('C:\x\cfe_a') } }
-        Mock -ModuleName EdtWorktree -CommandName Get-EdtWtWorkspaceProcesses -MockWith { @([pscustomobject]@{ ProcessId = 1 }) }
-        Mock -ModuleName EdtWorktree -CommandName Stop-EdtWtProcesses -MockWith { 1 }
-        Mock -ModuleName EdtWorktree -CommandName Repair-EdtWtWorkspaceLocations -MockWith { }
-        Mock -ModuleName EdtWorktree -CommandName Invoke-EdtWtCli -MockWith { }
-        Mock -ModuleName EdtWorktree -CommandName Start-EdtWtGui -MockWith { }
-        Mock -ModuleName EdtWorktree -CommandName Start-Process -MockWith { }
+        InModuleScope EdtWorktree -Parameters @{ Ws = $script:Ws } {
+            param($Ws)
+            $script:AddCtx = [EdtContext]@{ WorkspaceDir = $Ws; WorktreePath = $Ws; ProjectName = 'p'; WorktreeName = 'w'; ReferenceDir = $Ws }
+            Mock Get-EdtWtContext { $script:AddCtx }
+            Mock Find-EdtWtEdtProjects { @() }
+            Mock Resolve-EdtWtExtensionRef { 'cfe_a' }
+            Mock Get-EdtWtImportTargets { [pscustomobject]@{ Targets = @('C:\x\cfe_a') } }
+            Mock Get-EdtWtWorkspaceProcesses { @([pscustomobject]@{ ProcessId = 1 }) }
+            Mock Stop-EdtWtProcesses { 1 }
+            Mock Repair-EdtWtWorkspaceLocations { }
+            Mock Invoke-EdtWtCli { }
+            Mock Start-EdtWtGui { }
+            Mock Start-Process { }
 
-        Invoke-EdtWorktreeAdd cfe_a -Force -Confirm:$false 6>$null
+            Invoke-EdtWorktreeAdd cfe_a -Yes -Confirm:$false 6>$null
 
-        Should -Invoke -ModuleName EdtWorktree -CommandName Start-EdtWtGui -Times 1 -Exactly
-        Should -Invoke -ModuleName EdtWorktree -CommandName Start-Process -Times 0 -Exactly
+            Should -Invoke Start-EdtWtGui -Times 1 -Exactly
+            Should -Invoke Start-Process -Times 0 -Exactly
+        }
     }
 }
