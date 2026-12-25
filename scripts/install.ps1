@@ -333,12 +333,19 @@ function Install-EdtWorktree {
         # 4. Shim edt: только что установленным модулем, в дочернем pwsh (в этот процесс модуль не грузится).
         if (-not $NoPath) {
             $manifest = Join-Path $moduleDir 'EdtWorktree.psd1'
-            $shimOut = & $pwsh -NoProfile -NonInteractive -Command {
-                param($Manifest)
-                $ErrorActionPreference = 'Stop'
-                Import-Module $Manifest -Force -DisableNameChecking
-                & (Get-Module EdtWorktree) { Install-EdtWtShim }
-            } -args $manifest 2>&1
+            $prevEnc = [Console]::OutputEncoding
+            try {
+                [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+                $shimOut = & $pwsh -NoProfile -NonInteractive -Command {
+                    param($Manifest)
+                    $ErrorActionPreference = 'Stop'
+                    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+                    Import-Module $Manifest -Force -DisableNameChecking
+                    & (Get-Module EdtWorktree) { Install-EdtWtShim }
+                } -args $manifest 2>&1
+            } finally {
+                [Console]::OutputEncoding = $prevEnc
+            }
             if ($LASTEXITCODE -ne 0) { throw "Не удалось поставить shim edt: $($shimOut | Out-String)" }
             $shimDir = [string]($shimOut | Where-Object { $_ -is [string] } | Select-Object -Last 1)
             if (-not $shimDir) { throw "Не удалось поставить shim edt: $($shimOut | Out-String)" }
