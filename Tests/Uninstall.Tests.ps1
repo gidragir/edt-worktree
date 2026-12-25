@@ -83,7 +83,7 @@ Describe 'Remove-EdtWtPathEntry' {
     }
 }
 
-Describe 'Get-EdtWtInstallInfo' {
+Describe 'Get-EdtWtInstallInfo' -Tag 'Slow' {
     AfterEach { Remove-AnyLink }
 
     It 'Dev: ссылка на src\EdtWorktree клона' {
@@ -138,7 +138,7 @@ Describe 'Get-EdtWtGalleryInstall' {
     }
 }
 
-Describe 'Uninstall-EdtWorktree' {
+Describe 'Uninstall-EdtWorktree' -Tag 'Slow' {
     BeforeEach {
         Set-Content -LiteralPath $script:TestCfg.Path -Value '{}'
         New-ShimFiles
@@ -216,7 +216,7 @@ Describe 'Uninstall-EdtWorktree' {
     }
 }
 
-Describe 'Uninstall-EdtWorktree -Purge: защитные проверки' {
+Describe 'Uninstall-EdtWorktree -Purge: защитные проверки' -Tag 'Slow' {
     BeforeEach { New-ShimFiles }
     AfterEach { Remove-AnyLink }
 

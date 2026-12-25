@@ -13,16 +13,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Pester 5 и PSScriptAnalyzer
-        run: |
-          Install-Module Pester -MinimumVersion 5.0.0 -Scope CurrentUser -Force -SkipPublisherCheck
-          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+      - uses: jdx/mise-action@v2
+
+      - name: Кеш модулей разработки (.tools)
+        uses: actions/cache@v4
+        with:
+          path: .tools
+          key: edtwt-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.psd1') }}
+
+      - name: Установка модулей разработки (Pester, PSScriptAnalyzer)
+        run: mise run setup
 
       - name: Тесты и анализатор над src
-        run: pwsh -NoProfile -File scripts/Invoke-EdtWtChecks.ps1
+        run: mise run check
 
       - name: Сборка
-        run: pwsh -NoProfile -File scripts/build.ps1
+        run: mise run build
 
       - name: Тесты над собранным модулем
         run: |

@@ -19,3 +19,6 @@ TestResults/
 testResults.xml
 coverage.xml
 *.nupkg
+
+# Local dev tools
+.tools/

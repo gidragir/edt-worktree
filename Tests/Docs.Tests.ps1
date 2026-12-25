@@ -98,8 +98,9 @@ Describe 'Документация' {
     It 'CI прогоняет проверки над src и out, сборку и установку из zip' {
         $wf = Get-Content -LiteralPath (Join-Path $script:RepoRoot '.github/workflows/checks.yml') -Raw
         $wf | Should -Match 'windows-latest'
-        $wf | Should -Match 'scripts/Invoke-EdtWtChecks\.ps1'
-        $wf | Should -Match 'scripts/build\.ps1'
+        $wf | Should -Match 'jdx/mise-action'
+        $wf | Should -Match 'mise run check'
+        $wf | Should -Match 'mise run build'
         $wf | Should -Match '-ModulePath\s+"?out/EdtWorktree/'
         $wf | Should -Match 'scripts/install\.ps1 -ZipPath out/EdtWorktree\.zip'
     }

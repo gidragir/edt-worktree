@@ -36,7 +36,7 @@ AfterAll {
     Exit-EdtWtTestConfig -State $script:TestCfg
 }
 
-Describe 'Даты исходников эталона' {
+Describe 'Даты исходников эталона' -Tag 'Slow' {
     BeforeEach {
         $id = [guid]::NewGuid().ToString('N').Substring(0, 8)
         $script:Wt = Join-Path $script:Root "wt $id"

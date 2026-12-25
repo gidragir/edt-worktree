@@ -11,4 +11,11 @@
         # результат и уже зафиксированы в документации и вызовах.
         'PSUseSingularNouns'
     )
+
+    Rules = @{
+        PSUseCompatibleSyntax = @{
+            Enable         = $true
+            TargetVersions = @('7.4')
+        }
+    }
 }

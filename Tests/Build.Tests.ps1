@@ -12,7 +12,7 @@ AfterAll {
     }
 }
 
-Describe 'Сборка модуля' {
+Describe 'Сборка модуля' -Tag 'Slow' {
     It 'собирает модуль, zip и установщик' {
         Test-Path -LiteralPath $script:Result.ModuleDir | Should -BeTrue
         Test-Path -LiteralPath $script:Result.ZipPath | Should -BeTrue

@@ -87,7 +87,7 @@ AfterAll {
     Exit-EdtWtTestConfig -State $script:TestCfg
 }
 
-Describe 'Быстрое создание worktree' {
+Describe 'Быстрое создание worktree' -Tag 'Slow' {
     It 'неизменённые файлы: даты и содержимое как в клоне, git status пуст, в поток выходит только путь' {
         $c = & $script:NewClone
         $r = & $script:Make $c.Name 'feature/a'
@@ -308,7 +308,7 @@ Describe 'Быстрое создание worktree' {
     }
 }
 
-Describe 'Get-EdtWtFastCopyBlocker' {
+Describe 'Get-EdtWtFastCopyBlocker' -Tag 'Slow' {
     BeforeAll {
         $script:Blocker = { param($p) & $script:m { param($p) Get-EdtWtFastCopyBlocker -RepoPath $p } $p }
     }
@@ -342,7 +342,7 @@ Describe 'Get-EdtWtFastCopyBlocker' {
     }
 }
 
-Describe 'edt new (диспетчер)' {
+Describe 'edt new (диспетчер)' -Tag 'Slow' {
     BeforeAll {
         $script:C = & $script:NewClone
         $script:Other = & $script:NewClone

@@ -62,7 +62,7 @@ AfterAll {
     Exit-EdtWtTestConfig -State $script:TestCfg
 }
 
-Describe 'Invoke-EdtWorktreeWarmup' {
+Describe 'Invoke-EdtWorktreeWarmup' -Tag 'Slow' {
     BeforeEach {
         if (Test-Path -LiteralPath $env:EDTWT_TEST_CAPTURE) { Remove-Item -LiteralPath $env:EDTWT_TEST_CAPTURE -Force }
         if (Test-Path -LiteralPath (Join-Path $script:Wss 'p')) { Remove-Item -LiteralPath (Join-Path $script:Wss 'p') -Recurse -Force }
@@ -492,7 +492,7 @@ Describe 'Имя рабочей области в заголовке EDT' {
     }
 }
 
-Describe 'Test-EdtWtReferenceFreshness' {
+Describe 'Test-EdtWtReferenceFreshness' -Tag 'Slow' {
     It 'считает отставание эталона от remote-ветки клона и предупреждает' {
         $ctx = & $script:m { param($repo) Get-EdtWtContext -Path $repo -ProjectName 'p' } $script:Repo
         New-Item -ItemType Directory -Force -Path $ctx.ReferenceWsDir | Out-Null

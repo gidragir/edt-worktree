@@ -49,7 +49,7 @@ AfterAll {
     Exit-EdtWtTestConfig -State $script:TestCfg
 }
 
-Describe 'Постоянный shim edt' {
+Describe 'Постоянный shim edt' -Tag 'Slow' {
     It 'Install-EdtWtShim кладёт edt.cmd и edt.ps1 и добавляет каталог в PATH процесса один раз' {
         $d1 = Install-Shim
         $d2 = Install-Shim

@@ -46,7 +46,7 @@ AfterAll {
     Exit-EdtWtTestConfig -State $script:TestCfg
 }
 
-Describe 'Install-EdtWorktree из zip' {
+Describe 'Install-EdtWorktree из zip' -Tag 'Slow' {
     BeforeEach {
         $env:EDT_PATH_SCOPE | Should -BeExactly 'Process'
         $script:case = & $script:NewCase
@@ -308,7 +308,7 @@ Describe 'Install-EdtWorktree из zip' {
     }
 }
 
-Describe 'Install-EdtWorktree -Dev' {
+Describe 'Install-EdtWorktree -Dev' -Tag 'Slow' {
     BeforeEach {
         $script:case = & $script:NewCase
         $script:mods = Join-Path $script:case 'Документы\PowerShell\Modules'
@@ -450,7 +450,7 @@ Describe 'Get-EdtWtInstallChecks' {
     }
 }
 
-Describe 'install.ps1 как файл' {
+Describe 'install.ps1 как файл' -Tag 'Slow' {
     It 'файл парсится в Windows PowerShell 5.1' -Skip:(-not [bool](Get-Command powershell.exe -ErrorAction SilentlyContinue)) {
         $file = Join-Path $script:RepoRoot 'scripts\install.ps1'
         powershell.exe -NoProfile -Command "`$e=`$null; [void][System.Management.Automation.Language.Parser]::ParseFile('$file',[ref]`$null,[ref]`$e); `$e.Count" | Should -Be '0'

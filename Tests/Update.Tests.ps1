@@ -50,7 +50,7 @@ Describe 'Update-EdtWtBranch' {
 }
 
 
-Describe 'Update-EdtWtBranch: удалённый репозиторий и перемотка' {
+Describe 'Update-EdtWtBranch: удалённый репозиторий и перемотка' -Tag 'Slow' {
     BeforeAll {
         $script:Root = $script:TestCfg.Root
         $r = New-EdtWtTestRepo -Root $script:Root -Name 'ff' -Branch 'develop' -WithRemote
@@ -83,7 +83,7 @@ Describe 'Update-EdtWtBranch: удалённый репозиторий и пе�
     }
 }
 
-Describe 'Update-EdtWtReference' {
+Describe 'Update-EdtWtReference' -Tag 'Slow' {
     BeforeAll {
         $script:Root = $script:TestCfg.Root
         $script:Repos = Join-Path $script:Root 'repos'
@@ -182,7 +182,7 @@ Describe 'Update-EdtWtReference' {
     }
 }
 
-Describe 'Update-EdtSelf по виду установки' {
+Describe 'Update-EdtSelf по виду установки' -Tag 'Slow' {
     BeforeAll {
         $script:PrevModulesDir = $env:EDT_MODULES_DIR
         $script:PrevRelease = $env:EDT_RELEASE_URL
