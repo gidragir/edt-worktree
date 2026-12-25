@@ -16,11 +16,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Добавить unzip (Git usr/bin) в PATH
+      - name: Обеспечить наличие unzip в PATH для mise-action
         run: |
-          $gitUsrBin = Join-Path $env:ProgramFiles 'Git\usr\bin'
-          if (Test-Path -LiteralPath $gitUsrBin) {
-            Add-Content -Path $env:GITHUB_PATH -Value $gitUsrBin
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            $candidates = @(
+              'C:\Program Files\Git\usr\bin',
+              'C:\msys64\usr\bin',
+              'C:\Strawberry\c\bin'
+            )
+            $found = $candidates | Where-Object { Test-Path (Join-Path $_ 'unzip.exe') } | Select-Object -First 1
+            if ($found) {
+              Add-Content -Path $env:GITHUB_PATH -Value $found
+            } else {
+              choco install unzip -y --no-progress
+            }
           }
 
       - uses: jdx/mise-action@v3
