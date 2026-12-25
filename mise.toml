@@ -1,0 +1,27 @@
+[tools]
+powershell-core = "7.6.11"
+lefthook = "latest"
+
+[tasks.setup]
+description = "Устанавливает pinned-версии модулей разработки в .tools/Modules"
+run = "pwsh -NoProfile -File scripts/Install-EdtWtDevTools.ps1"
+
+[tasks.check]
+description = "Запускает полный прогон тестов Pester и PSScriptAnalyzer"
+run = "pwsh -NoProfile -File scripts/Invoke-EdtWtChecks.ps1"
+
+[tasks."check:fast"]
+description = "Запускает быстрые проверки без медленных тестов"
+run = "pwsh -NoProfile -File scripts/Invoke-EdtWtChecks.ps1 -Fast"
+
+[tasks.coverage]
+description = "Собирает отчёт покрытия тестами"
+run = "pwsh -NoProfile -File scripts/Invoke-EdtWtChecks.ps1 -Coverage -SkipAnalyzer"
+
+[tasks.build]
+description = "Собирает выпуск модуля в out/"
+run = "pwsh -NoProfile -File scripts/build.ps1"
+
+[tasks.bench]
+description = "Замеряет холодный старт pwsh, модуля и команд edt"
+run = "pwsh -NoProfile -File scripts/Invoke-EdtWtBench.ps1"

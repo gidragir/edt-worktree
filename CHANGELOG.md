@@ -3,6 +3,34 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — по [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [5.0.0] - 2026-12-25
+
+### Breaking Changes
+- Минимальная версия PowerShell повышена до **7.4+** (`PowerShellVersion = '7.4'`, `CompatiblePSEditions = @('Core')`).
+- Модуль экспортирует только единую точку входа `Invoke-EdtCommand` (алиас `edt`); 20 прежних публичных командлетов удалены из экспорта.
+- Удалены миграция `config.json` v2.x (`ConvertFrom-EdtWtV2Config`, `Invoke-EdtWtConfigMigration`, `EDT_LEGACY_CONFIG_PATH`), поддержка установки 3.0 (`Legacy`), поддержка `_reference_preprod` и файл табличного форматирования `EdtWorktree.format.ps1xml`.
+
+### Added
+- Слой `Classes/` (`Types.ps1`, `Exceptions.ps1`): доменные модели, перечисления (`EdtInstallKind`, `EdtFlagKind`, `EdtDoctorStatus`) и типизированные исключения (`EdtUsageException`, `EdtGitException`, `EdtLockException`, `EdtProcessException`).
+- Единая декларативная таблица команд `Cli/CommandTable.ps1`, унифицированный парсер `Cli/Parser.ps1`, форматирование `Cli/Output.ps1`, динамическая справка `Cli/Help.ps1` и автодополнение `Cli/Completers.ps1`.
+- Глобальный `--json` / `-Json` (включая ведущий флаг `edt --json <команда>`) для `status`, `mcp`, `project list`, `config` и `doctor` с чистым JSON в `stdout` и служебными сообщениями в `stderr`.
+- Централизованный неинтерактивный режим (`CI=true`, перенаправленный ввод) с требованием `-Yes` для подтверждаемых операций и детерминированными кодами возврата `0`/`1`/`2` (`[EdtUsageException]` → `2`).
+- Ключ `-DiscardChanges` в `edt remove` для принудительного удаления worktree с незафиксированными изменениями или недостижимыми коммитами.
+- Инструментарий разработки: `mise.toml` (`setup`, `check`, `check:fast`, `coverage`, `build`, `bench`), закреплённые версии `Pester 6.2.0` и `PSScriptAnalyzer 1.25.0` в `.tools/Modules`, git-хуки `lefthook.yml`, параллельный раннер тестов и AST-проверки DAG слоёв, единственных владельцев и мёртвого кода в `Tests/Layout.Tests.ps1`.
+
+### Changed
+- Модуль консолидирован из 129 файлов в 25 связных файлов в пяти слоях (`Classes/` → `Services/` → `Commands/` → `Cli/` → `Public/`) со строгим DAG.
+- Импорт модуля в режиме разработки ускорен в 4,7× за счёт укрупнённых файлов и отказа от `format.ps1xml`.
+
+### Fixed
+- **Б1–Б2 (`edt remove`)**: проверка `git status --porcelain` и недостижимых коммитов detached HEAD до удаления (отказ без `-DiscardChanges`, `-Yes` не заменяет `-DiscardChanges`), проверка кодов возврата `git`, защита незарегистрированных «осиротевших» каталогов и корректная обработка отсутствующего каталога worktree.
+- **Б3 (память JVM)**: единый разбор `edt.max_heap` и `edt.gui_max_heap` (`g`/`m`) через `ConvertTo-EdtWtHeapMb` без превышения заданного `-Xmx` и с предупреждением при значении ниже рекомендуемого минимума.
+- **Б4–Б5 (ошибки git)**: явная ошибка при отсутствии `<remote>/<ref_branch>` в `Update-EdtWtBranch`; офлайн-сбой `git fetch` в `edt new`/`edt open` продолжает работу по локальным данным с предупреждением и коммитом базы.
+- **Б6 (коды возврата)**: маппинг кода `2` по типу `[EdtUsageException]` вместо поиска ключевых слов в тексте ошибки.
+- **Б7, Б9 (закрытие EDT)**: единая процедура `Confirm-EdtWtCloseProcess` с таймаутом 10 с для `open -Refresh` и `add` без утечки посторонних значений в пайплайн.
+- **Б8 (конкурентный прогрев)**: непрерывный эксклюзивный файловый замок (`Enter-EdtWtFileLock`/`Exit-EdtWtFileLock`) на уровне `warmup`/`update` от обновления клона до замены эталона.
+- **Б10–Б15**: отсечение `git.branch_prefix` в заголовке окна IDE; заполнение `SourcePath` в `edt status` для всех проектов; ленивый поиск 1C:EDT (`remove`/`status`/`new` работают без установленного EDT); дефолты `EdtProjectDef` в `doctor` и `project list`; атомарное клонирование эталона через временный каталог `.cloning`; ограничение повторов `Invoke-EdtWtRobocopy` (`/R:2 /W:1`).
+
 ## [4.3.0] - 2026-12-25
 
 ### Added

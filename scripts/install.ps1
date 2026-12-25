@@ -333,14 +333,18 @@ function Install-EdtWorktree {
         # 4. Shim edt: только что установленным модулем, в дочернем pwsh (в этот процесс модуль не грузится).
         if (-not $NoPath) {
             $manifest = Join-Path $moduleDir 'EdtWorktree.psd1'
+            $shimResultFile = Join-Path $tmp 'shim-dir.txt'
             $shimOut = & $pwsh -NoProfile -NonInteractive -Command {
-                param($Manifest)
+                param($Manifest, $OutFile)
                 $ErrorActionPreference = 'Stop'
                 Import-Module $Manifest -Force -DisableNameChecking
-                & (Get-Module EdtWorktree) { Install-EdtWtShim }
-            } -args $manifest 2>&1
+                $dir = & (Get-Module EdtWorktree) { Install-EdtWtShim }
+                if ($dir) { [IO.File]::WriteAllText($OutFile, [string]$dir, [Text.UTF8Encoding]::new($false)) }
+            } -args $manifest, $shimResultFile 2>&1
             if ($LASTEXITCODE -ne 0) { throw "Не удалось поставить shim edt: $($shimOut | Out-String)" }
-            $shimDir = [string]($shimOut | Where-Object { $_ -is [string] } | Select-Object -Last 1)
+            $shimDir = if (Test-Path -LiteralPath $shimResultFile) {
+                [IO.File]::ReadAllText($shimResultFile, [Text.Encoding]::UTF8).Trim()
+            } else { '' }
             if (-not $shimDir) { throw "Не удалось поставить shim edt: $($shimOut | Out-String)" }
             $env:Path = Add-EdtWtInstallPathEntry -PathValue $env:Path -Entry $shimDir
             Write-Host "    Shim edt: $shimDir" -ForegroundColor Green

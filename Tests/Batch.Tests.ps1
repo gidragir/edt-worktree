@@ -84,13 +84,16 @@ Describe 'Get-EdtWtImportTargets' {
         $script:Ws = Join-Path ([System.IO.Path]::GetTempPath()) ("ws_" + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force -Path (Join-Path $script:Ws '.metadata\.plugins\org.eclipse.core.resources\.projects\cfe') | Out-Null
 
-        $script:Ctx = [PSCustomObject]@{
-            ProjectId        = 'test-proj'
-            WorktreePath     = $script:Wt
-            WorkspaceDir     = $script:Ws
-            CfProject        = 'src\cf'
-            Extensions       = @('src/cfe', 'src/cfe_mp', 'src/cfe_broken')
-        }
+        $script:Ctx = & (Get-Module EdtWorktree) {
+            param($wt, $ws)
+            [EdtContext]@{
+                ProjectName  = 'test-proj'
+                WorktreePath = $wt
+                WorkspaceDir = $ws
+                CfProject    = 'src\cf'
+                Extensions   = [string[]]@('src/cfe', 'src/cfe_mp', 'src/cfe_broken')
+            }
+        } $script:Wt $script:Ws
 
         $script:Plan = {
             param($Extensions, [switch]$IncludeConfiguration)

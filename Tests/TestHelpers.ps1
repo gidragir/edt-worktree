@@ -85,6 +85,68 @@ function Exit-EdtWtTestConfig {
     }
 }
 
+function Import-EdtWtTestModule {
+    <# Импортирует тестируемый модуль, только если он ещё не загружен из того же каталога. #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '')]
+    [OutputType([System.Management.Automation.PSModuleInfo])]
+    param([switch]$PassThru)
+
+    $target = [System.IO.Path]::GetFullPath((Get-EdtWtTestModulePath))
+    $targetBase = [System.IO.Path]::GetFullPath((Split-Path -Parent $target))
+    $loaded = @(Get-Module -Name EdtWorktree -ErrorAction SilentlyContinue)
+    if ($loaded.Count -eq 1 -and ([System.IO.Path]::GetFullPath($loaded[0].ModuleBase) -ieq $targetBase)) {
+        if ($PassThru) { return $loaded[0] }
+        return
+    }
+    $mod = Import-Module $target -Force -DisableNameChecking -PassThru
+    if ($PassThru) { return $mod }
+}
+
+function Copy-EdtWtTestRepo {
+    <# Копирует шаблонный git-репозиторий (и bare-remote при наличии) с сохранением дат файлов и обновляет origin URL без вызова git. #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '')]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][pscustomobject]$Template,
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][string]$Name
+    )
+
+    $copyTree = {
+        param([string]$Source, [string]$Destination)
+        [void][System.IO.Directory]::CreateDirectory($Destination)
+        $srcLen = $Source.TrimEnd('\', '/').Length
+        foreach ($dir in [System.IO.Directory]::EnumerateDirectories($Source, '*', [System.IO.SearchOption]::AllDirectories)) {
+            [void][System.IO.Directory]::CreateDirectory($Destination + $dir.Substring($srcLen))
+        }
+        foreach ($file in [System.IO.Directory]::EnumerateFiles($Source, '*', [System.IO.SearchOption]::AllDirectories)) {
+            $dstFile = $Destination + $file.Substring($srcLen)
+            [System.IO.File]::Copy($file, $dstFile, $true)
+            [System.IO.File]::SetLastWriteTimeUtc($dstFile, [System.IO.File]::GetLastWriteTimeUtc($file))
+        }
+    }
+
+    $repo = Join-Path $Root $Name
+    & $copyTree $Template.RepoPath $repo
+    $remote = $null
+    if ($Template.RemotePath -and (Test-Path -LiteralPath $Template.RemotePath)) {
+        $remote = Join-Path $Root "$Name.git"
+        & $copyTree $Template.RemotePath $remote
+        $cfgPath = Join-Path $repo '.git\config'
+        if (Test-Path -LiteralPath $cfgPath) {
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $cfg = [System.IO.File]::ReadAllText($cfgPath, $utf8)
+            $newUrl = $remote -replace '\\', '/'
+            $cfg = [regex]::Replace($cfg, '(?ms)(\[remote\s+"origin"\][^\[]*?^\s*url\s*=\s*)([^\r\n]+)', {
+                param($m)
+                $m.Groups[1].Value + $newUrl
+            })
+            [System.IO.File]::WriteAllText($cfgPath, $cfg, $utf8)
+        }
+    }
+    return [pscustomobject]@{ RepoPath = $repo; RemotePath = $remote }
+}
+
 function New-EdtWtTestRepo {
     <# Тестовый git-репозиторий с EDT-проектами во временном корне (git вызывается напрямую - только тестовый помощник). #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '')]

@@ -1,0 +1,53 @@
+pre-commit:
+  parallel: true
+  commands:
+    bom-check:
+      glob: "*.{ps1,psm1}"
+      run: >-
+        pwsh -NoProfile -Command '& {
+          $failed = $false
+          foreach ($f in $args) {
+            if (-not (Test-Path -LiteralPath $f)) { continue }
+            $bytes = [IO.File]::ReadAllBytes($f)
+            $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+            $hasNonAscii = $false
+            foreach ($b in $bytes) {
+              if ($b -gt 0x7F) { $hasNonAscii = $true; break }
+            }
+            if ($hasNonAscii -and -not $hasBom) {
+              Write-Error "Missing UTF-8 BOM: $f"
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+        }' {staged_files}
+
+    psscriptanalyzer:
+      glob: "*.{ps1,psm1}"
+      run: >-
+        pwsh -NoProfile -Command '& {
+          $toolsMod = Join-Path $PWD ".tools\Modules"
+          if (Test-Path -LiteralPath $toolsMod) {
+            $env:PSModulePath = "$toolsMod$([IO.Path]::PathSeparator)$env:PSModulePath"
+          }
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Write-Warning "PSScriptAnalyzer не найден (.tools/Modules или PSModulePath); пропуск."
+            exit 0
+          }
+          Import-Module PSScriptAnalyzer -ErrorAction Stop
+          $settings = Join-Path $PWD "PSScriptAnalyzerSettings.psd1"
+          $issues = foreach ($f in $args) {
+            if (Test-Path -LiteralPath $f) {
+              Invoke-ScriptAnalyzer -Path $f -Severity Error, Warning -Settings $settings
+            }
+          }
+          if (@($issues).Count -gt 0) {
+            $issues | Format-Table RuleName, ScriptName, Line, Message -AutoSize
+            exit 1
+          }
+        }' {staged_files}
+
+pre-push:
+  commands:
+    check-fast:
+      run: mise run check:fast

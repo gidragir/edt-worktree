@@ -2,6 +2,7 @@ name: checks
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 jobs:
@@ -13,16 +14,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Pester 5 и PSScriptAnalyzer
+      - name: Обеспечить наличие unzip в PATH для mise-action
         run: |
-          Install-Module Pester -MinimumVersion 5.0.0 -Scope CurrentUser -Force -SkipPublisherCheck
-          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            $candidates = @(
+              'C:\Program Files\Git\usr\bin',
+              'C:\msys64\usr\bin',
+              'C:\Strawberry\c\bin'
+            )
+            $found = $candidates | Where-Object { Test-Path (Join-Path $_ 'unzip.exe') } | Select-Object -First 1
+            if ($found) {
+              Add-Content -Path $env:GITHUB_PATH -Value $found
+            } else {
+              choco install unzip -y --no-progress
+            }
+          }
+
+      - uses: jdx/mise-action@v3
+
+      - name: Кеш модулей разработки (.tools)
+        uses: actions/cache@v4
+        with:
+          path: .tools
+          key: edtwt-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.psd1') }}
+
+      - name: Установка модулей разработки (Pester, PSScriptAnalyzer)
+        run: mise run setup
 
       - name: Тесты и анализатор над src
-        run: pwsh -NoProfile -File scripts/Invoke-EdtWtChecks.ps1
+        run: mise run check
 
       - name: Сборка
-        run: pwsh -NoProfile -File scripts/build.ps1
+        run: mise run build
 
       - name: Тесты над собранным модулем
         run: |

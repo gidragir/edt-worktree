@@ -68,13 +68,42 @@ Describe 'Resolve-EdtWtGuiVmArgs' {
         $r.Args | Should -Not -Contain '-vmargs'
     }
 
-    It 'возвращает $null, если поднимать кучу не требуется' {
-        # Меньше штатных 4 ГБ подставлять бессмысленно: остаётся значение из ini.
-        $r = & (Get-Module EdtWorktree) {
+    It 'применяет gui_max_heap ниже 4g как задано с предупреждением (B3)' -TestCases @(
+        @{ MaxHeap = '2g'; ExpectedArg = '-Xmx2g'; ExpectedMb = 2048 }
+        @{ MaxHeap = '1536m'; ExpectedArg = '-Xmx1536m'; ExpectedMb = 1536 }
+        @{ MaxHeap = '512M'; ExpectedArg = '-Xmx512m'; ExpectedMb = 512 }
+    ) {
+        param($MaxHeap, $ExpectedArg, $ExpectedMb)
+        $out = @(& (Get-Module EdtWorktree) {
             param($c, $h) Resolve-EdtWtGuiVmArgs -Context $c -MaxHeap $h
-        } $script:Ctx '2g'
+        } $script:Ctx $MaxHeap 3>&1)
+        $warnings = @($out | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+        $r = $out | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] } | Select-Object -First 1
 
-        $r | Should -BeNullOrEmpty
+        $r | Should -Not -BeNullOrEmpty
+        $r.MaxHeapMb | Should -Be $ExpectedMb
+        $r.MaxHeapGb | Should -BeLessOrEqual ([math]::Floor($ExpectedMb / 1024))
+        $r.Args | Should -Contain $ExpectedArg
+        $r.Args | Should -Not -Contain '-Xmx4096m'
+        ($warnings -join ' ') | Should -Match '4g|4 ГБ|минимум'
+    }
+
+    It 'gui_max_heap 4g и 4096m применяются как -Xmx4g без предупреждения (B3)' -TestCases @(
+        @{ MaxHeap = '4g' }
+        @{ MaxHeap = '4096m' }
+        @{ MaxHeap = '4096M' }
+    ) {
+        param($MaxHeap)
+        $out = @(& (Get-Module EdtWorktree) {
+            param($c, $h) Resolve-EdtWtGuiVmArgs -Context $c -MaxHeap $h
+        } $script:Ctx $MaxHeap 3>&1)
+        $warnings = @($out | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+        $r = $out | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] } | Select-Object -First 1
+
+        $r.MaxHeapGb | Should -Be 4
+        $r.MaxHeapMb | Should -Be 4096
+        $r.Args | Should -Contain '-Xmx4g'
+        $warnings.Count | Should -Be 0
     }
 
     It 'gui_max_heap в мегабайтах не превращается в гигабайты' {
@@ -122,6 +151,70 @@ Describe 'Resolve-EdtWtJvmArgs' {
         } '-Xmx16g -Xms4g' '8g'
 
         $r.MinHeapGb | Should -BeLessOrEqual 2
+    }
+
+    It 'применяет max_heap ниже 2g как задано с предупреждением и не превышает его (B3)' -TestCases @(
+        @{ MaxHeap = '1g'; ExpectedArg = '-Xmx1g'; ExpectedMb = 1024 }
+        @{ MaxHeap = '1536m'; ExpectedArg = '-Xmx1536m'; ExpectedMb = 1536 }
+        @{ MaxHeap = '512M'; ExpectedArg = '-Xmx512m'; ExpectedMb = 512 }
+    ) {
+        param($MaxHeap, $ExpectedArg, $ExpectedMb)
+        $out = @(& (Get-Module EdtWorktree) {
+            param($a, $h) Resolve-EdtWtJvmArgs -JvmArgs $a -MaxHeap $h
+        } '-Xmx16g -Xms2g' $MaxHeap 3>&1)
+        $warnings = @($out | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+        $r = $out | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] } | Select-Object -First 1
+
+        $r.MaxHeapMb | Should -Be $ExpectedMb
+        $r.Args | Should -Match ([regex]::Escape($ExpectedArg) + '(\s|$)')
+        $r.MinHeapMb | Should -BeLessOrEqual $ExpectedMb
+        ($warnings -join ' ') | Should -Match '2g|2 ГБ|минимум'
+    }
+
+    It 'понимает -Xmx в мегабайтах внутри JvmArgs без параметра MaxHeap (B3)' {
+        $r4g = & (Get-Module EdtWorktree) {
+            param($a) Resolve-EdtWtJvmArgs -JvmArgs $a
+        } '-Xmx4096m -Xms2g'
+        $r4g.MaxHeapMb | Should -Be 4096
+        $r4g.Args | Should -Match '-Xmx4g(\s|$)'
+
+        $out512 = @(& (Get-Module EdtWorktree) {
+            param($a) Resolve-EdtWtJvmArgs -JvmArgs $a
+        } '-Xmx512M -Xms2g' 3>&1)
+        $warnings = @($out512 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+        $r512 = $out512 | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] } | Select-Object -First 1
+        $r512.MaxHeapMb | Should -Be 512
+        $r512.Args | Should -Match '-Xmx512m(\s|$)'
+        $r512.Args | Should -Match '-Xms128m(\s|$)'
+        ($warnings -join ' ') | Should -Match '2g|2 ГБ|минимум'
+
+        $out1536 = @(& (Get-Module EdtWorktree) {
+            param($a) Resolve-EdtWtJvmArgs -JvmArgs $a
+        } '-Xmx1536m -Xms2g' 3>&1)
+        $warnings2 = @($out1536 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+        $r1536 = $out1536 | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] } | Select-Object -First 1
+        $r1536.MaxHeapMb | Should -Be 1536
+        $r1536.Args | Should -Match '-Xmx1536m(\s|$)'
+        $r1536.MinHeapMb | Should -BeLessOrEqual 1536
+        ($warnings2 -join ' ') | Should -Match '2g|2 ГБ|минимум'
+    }
+
+    It 'max_heap 2g и 2048m применяются без предупреждения (B3)' -TestCases @(
+        @{ MaxHeap = '2g' }
+        @{ MaxHeap = '2048m' }
+        @{ MaxHeap = '2048M' }
+    ) {
+        param($MaxHeap)
+        $out = @(& (Get-Module EdtWorktree) {
+            param($a, $h) Resolve-EdtWtJvmArgs -JvmArgs $a -MaxHeap $h
+        } '-Xmx16g -Xms2g' $MaxHeap 3>&1)
+        $warnings = @($out | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+        $r = $out | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] } | Select-Object -First 1
+
+        $r.MaxHeapMb | Should -Be 2048
+        $r.MaxHeapGb | Should -Be 2
+        $r.Args | Should -Match '-Xmx2g(\s|$)'
+        $warnings.Count | Should -Be 0
     }
 }
 
@@ -313,21 +406,59 @@ Describe 'Invoke-EdtWorktreeAdd: перезапуск IDE' {
     }
 
     It 'перезапускает IDE через Start-EdtWtGui, а не Start-Process' {
-        $script:AddCtx = [pscustomobject]@{ WorkspaceDir = $script:Ws; WorktreePath = $script:Ws; ProjectId = 'p'; WorktreeId = 'w'; ReferenceWsDir = $script:Ws; EdtGuiPath = 'x' }
-        Mock -ModuleName EdtWorktree -CommandName Get-EdtWtContext -MockWith { $script:AddCtx }
-        Mock -ModuleName EdtWorktree -CommandName Find-EdtWtEdtProjects -MockWith { @() }
-        Mock -ModuleName EdtWorktree -CommandName Resolve-EdtWtExtensionRef -MockWith { 'cfe_a' }
-        Mock -ModuleName EdtWorktree -CommandName Get-EdtWtImportTargets -MockWith { [pscustomobject]@{ Targets = @('C:\x\cfe_a') } }
-        Mock -ModuleName EdtWorktree -CommandName Get-EdtWtWorkspaceProcesses -MockWith { @([pscustomobject]@{ ProcessId = 1 }) }
-        Mock -ModuleName EdtWorktree -CommandName Stop-EdtWtProcesses -MockWith { 1 }
-        Mock -ModuleName EdtWorktree -CommandName Repair-EdtWtWorkspaceLocations -MockWith { }
-        Mock -ModuleName EdtWorktree -CommandName Invoke-EdtWtCli -MockWith { }
-        Mock -ModuleName EdtWorktree -CommandName Start-EdtWtGui -MockWith { }
-        Mock -ModuleName EdtWorktree -CommandName Start-Process -MockWith { }
+        InModuleScope EdtWorktree -Parameters @{ Ws = $script:Ws } {
+            param($Ws)
+            $script:AddCtx = [EdtContext]@{ WorkspaceDir = $Ws; WorktreePath = $Ws; ProjectName = 'p'; WorktreeName = 'w'; ReferenceDir = $Ws }
+            Mock Get-EdtWtContext { $script:AddCtx }
+            Mock Find-EdtWtEdtProjects { @() }
+            Mock Resolve-EdtWtExtensionRef { 'cfe_a' }
+            Mock Get-EdtWtImportTargets { [pscustomobject]@{ Targets = @('C:\x\cfe_a') } }
+            $script:AddStopped = $false
+            Mock Get-EdtWtWorkspaceProcesses { if ($script:AddStopped) { @() } else { @([pscustomobject]@{ ProcessId = 1 }) } }
+            Mock Stop-EdtWtProcesses { $script:AddStopped = $true; 1 }
+            Mock Repair-EdtWtWorkspaceLocations { }
+            Mock Invoke-EdtWtCli { }
+            Mock Start-EdtWtGui { }
+            Mock Start-Process { }
 
-        Invoke-EdtWorktreeAdd cfe_a -Force -Confirm:$false 6>$null
+            Invoke-EdtWorktreeAdd cfe_a -Yes -Confirm:$false 6>$null
 
-        Should -Invoke -ModuleName EdtWorktree -CommandName Start-EdtWtGui -Times 1 -Exactly
-        Should -Invoke -ModuleName EdtWorktree -CommandName Start-Process -Times 0 -Exactly
+            Should -Invoke Start-EdtWtGui -Times 1 -Exactly
+            Should -Invoke Start-Process -Times 0 -Exactly
+        }
+    }
+}
+
+Describe 'Find-EdtWtCli и Find-EdtWtInstallation: ленивый поиск EDT (B12)' {
+    It 'Find-EdtWtCli не бросает исключение при пустых переменных окружения' {
+        $prevPf = $env:ProgramFiles
+        $prevLa = $env:LOCALAPPDATA
+        $prevPf86 = ${env:ProgramFiles(x86)}
+        try {
+            $env:ProgramFiles = $null
+            $env:LOCALAPPDATA = $null
+            ${env:ProgramFiles(x86)} = $null
+            $found = @(& (Get-Module EdtWorktree) { Find-EdtWtCli -SkipPath })
+            $found.Count | Should -Be 0
+        } finally {
+            $env:ProgramFiles = $prevPf
+            $env:LOCALAPPDATA = $prevLa
+            ${env:ProgramFiles(x86)} = $prevPf86
+        }
+    }
+
+    It 'Find-EdtWtInstallation возвращает $null без исключения при отсутствии EDT' {
+        $empty = Join-Path ([System.IO.Path]::GetTempPath()) ('noedt_' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $empty -Force | Out-Null
+        try {
+            $r = & (Get-Module EdtWorktree) {
+                param($root)
+                $cfg = [EdtToolConfig]::new()
+                Find-EdtWtInstallation -ToolConfig $cfg -SearchRoots @($root) -SkipPath
+            } $empty
+            $r | Should -BeNullOrEmpty
+        } finally {
+            Remove-Item -LiteralPath $empty -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }

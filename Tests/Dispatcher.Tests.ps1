@@ -5,7 +5,6 @@
     $script:PrevMark = $env:EDTWT_TEST_MARK
     $env:EDTWT_TEST_MARK = Join-Path $script:Root 'mark.txt'
     Import-Module (Get-EdtWtTestModulePath) -Force -DisableNameChecking
-    $script:m = Get-Module EdtWorktree
 
     $script:Repos = Join-Path $script:Root 'repos'
     $script:Wts = Join-Path $script:Root 'wt'
@@ -18,17 +17,21 @@
     $script:Loose = (New-EdtWtTestRepo -Root $script:Repos -Name 'loose' -Branch 'main' -Projects @{ 'src/cf' = 'Configuration' }).RepoPath
 
     $script:Seed = {
-        & $script:m {
+        InModuleScope EdtWorktree -Parameters @{ repos = $script:Repos; wts = $script:Wts; wss = $script:Wss } {
             param($repos, $wts, $wss)
             $c = Get-EdtWtConfig
             $c.paths.repos_root = $repos
             $c.paths.worktrees_root = $wts
             $c.paths.workspaces_root = $wss
-            foreach ($n in @($c.projects.PSObject.Properties).ForEach('Name')) { $c.projects.PSObject.Properties.Remove($n) }
-            $def = [PSCustomObject]@{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = [string[]]@('src/cfe_a') }
-            Add-Member -InputObject $c.projects -MemberType NoteProperty -Name 'demo' -Value $def
+            $c.projects.Clear()
+            $def = [EdtProjectDef]::new()
+            $def.name = 'demo'
+            $def.ref_branch = 'main'
+            $def.cf_project = 'src/cf'
+            $def.extensions = [string[]]@('src/cfe_a')
+            $c.projects['demo'] = $def
             Save-EdtWtConfig -Config $c | Out-Null
-        } $script:Repos $script:Wts $script:Wss
+        }
     }
     & $script:Seed
 }
@@ -110,15 +113,17 @@ Describe 'Диспетчер edt: проекты и конфиг' {
         Should -Invoke Set-EdtProject -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $McpName -eq 'edt-two' }
     }
 
-    It 'mcp [list] [проект] [-Json] -> Get-EdtMcpEndpoint' {
-        Mock -ModuleName EdtWorktree Get-EdtMcpEndpoint {}
+    It 'mcp [list] [проект] [-Json] -> Get-EdtMcpEndpoint + Write-EdtWtOutput' {
+        Mock -ModuleName EdtWorktree Get-EdtMcpEndpoint { @() }
+        Mock -ModuleName EdtWorktree Write-EdtWtOutput {}
         Invoke-EdtCommand mcp
         Invoke-EdtCommand mcp list
-        Should -Invoke Get-EdtMcpEndpoint -ModuleName EdtWorktree -Exactly 2 -ParameterFilter { -not $ProjectName -and -not $Json }
+        Should -Invoke Get-EdtMcpEndpoint -ModuleName EdtWorktree -Exactly 2 -ParameterFilter { -not $ProjectName }
+        Should -Invoke Write-EdtWtOutput -ModuleName EdtWorktree -Exactly 2 -ParameterFilter { -not $Json }
         Invoke-EdtCommand mcp demo
         Invoke-EdtCommand mcp list demo --json
-        Should -Invoke Get-EdtMcpEndpoint -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $ProjectName -eq 'demo' -and -not $Json }
-        Should -Invoke Get-EdtMcpEndpoint -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $ProjectName -eq 'demo' -and $Json }
+        Should -Invoke Get-EdtMcpEndpoint -ModuleName EdtWorktree -Exactly 2 -ParameterFilter { $ProjectName -eq 'demo' }
+        Should -Invoke Write-EdtWtOutput -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $Json -and $CommandName -eq 'mcp list' }
     }
 
     It 'mcp sync [-Path] [-As] -> Sync-EdtMcpConfig' {
@@ -141,7 +146,7 @@ Describe 'Диспетчер edt: проекты и конфиг' {
     }
 
     It 'неизвестная подкоманда project - ошибка со списком' {
-        { Invoke-EdtCommand project bogus } | Should -Throw '*list*add*ext*set*remove*'
+        { Invoke-EdtCommand project bogus } | Should -Throw '*list*add*set*ext*remove*'
     }
 
     It 'ключ не той подкоманды отвергается' {
@@ -164,11 +169,11 @@ Describe 'Диспетчер edt: проекты и конфиг' {
 
     It 'config set без значения и config init - ошибки' {
         { Invoke-EdtCommand config set edt.max_heap } | Should -Throw '*Использование*'
-        { Invoke-EdtCommand config init } | Should -Throw '*show*path*set*'
+        { Invoke-EdtCommand config init } | Should -Throw '*get*path*set*'
     }
 
     It 'setup передаёт только заданные пути и -NoProjects' {
-        Invoke-EdtCommand setup -ReposRoot X:\r --no-projects --yes
+        Invoke-EdtCommand setup -ReposRoot X:\r --no-projects --yes | Out-Null
         Should -Invoke Invoke-EdtSetup -ModuleName EdtWorktree -Exactly 1 -ParameterFilter {
             $ReposRoot -eq 'X:\r' -and -not $WorktreesRoot -and -not $WorkspacesRoot -and $NoProjects -and $Confirm -eq $false
         }
@@ -188,8 +193,8 @@ Describe 'Диспетчер edt: проекты и конфиг' {
         { Invoke-EdtCommand open -GuiMaxHeap 12g } | Should -Throw '*Неизвестный ключ*'
     }
 
-    It 'help печатает справку 3.0' {
-        $text = (Invoke-EdtCommand help 6>&1 | Out-String)
+    It 'help печатает справку' {
+        $text = (Invoke-EdtCommand help | Out-String)
         $text | Should -BeLike '*project*'
         $text | Should -BeLike '*setup*'
         $text | Should -BeLike '*doctor*'
@@ -206,8 +211,8 @@ Describe 'Диспетчер edt: рабочие области' {
         Mock -ModuleName EdtWorktree Invoke-EdtWorktreeWarmup { (Get-Location).Path | Set-Content -LiteralPath $env:EDTWT_TEST_MARK }
         Mock -ModuleName EdtWorktree Invoke-EdtWorktreeAdd {}
         Mock -ModuleName EdtWorktree Invoke-EdtWorktreeClean {}
-        Mock -ModuleName EdtWorktree Get-EdtWorktreeList {}
-        Mock -ModuleName EdtWorktree Update-EdtWtReference {}
+        Mock -ModuleName EdtWorktree Get-EdtWorktreeList { @() }
+        Mock -ModuleName EdtWorktree Update-EdtWtReference { @() }
         Mock -ModuleName EdtWorktree Test-EdtWtInteractive { $false }
     }
 
@@ -273,7 +278,7 @@ Describe 'Диспетчер edt: рабочие области' {
         { Invoke-EdtCommand open loose T-1 } | Should -Throw '*edt project add loose*'
         { Invoke-EdtCommand warmup loose } | Should -Throw '*edt project add loose*'
         # Без аргументов ошибку даёт Get-EdtWtContext (внутри Invoke-EdtWorktreeOpen).
-        { Get-EdtWtContext -Path $script:Loose } | Should -Throw '*edt project add loose*'
+        { InModuleScope EdtWorktree -Parameters @{ loose = $script:Loose } { param($loose) Get-EdtWtContext -Path $loose } } | Should -Throw '*edt project add loose*'
         Push-Location -LiteralPath $script:Loose
         try { Invoke-EdtCommand open --no-gui 6>$null } finally { Pop-Location }
         Should -Invoke Add-EdtProject -ModuleName EdtWorktree -Exactly 0
@@ -282,12 +287,17 @@ Describe 'Диспетчер edt: рабочие области' {
     It 'незарегистрированный клон: интерактивно вызывается Add-EdtProject -Name' {
         Mock -ModuleName EdtWorktree Test-EdtWtInteractive { $true }
         Mock -ModuleName EdtWorktree Add-EdtProject {
-            & (Get-Module EdtWorktree) {
+            InModuleScope EdtWorktree -Parameters @{ n = $Name } {
                 param($n)
                 $c = Get-EdtWtConfig
-                Add-Member -InputObject $c.projects -MemberType NoteProperty -Name $n -Value ([PSCustomObject]@{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = [string[]]@() })
+                $def = [EdtProjectDef]::new()
+                $def.name = $n
+                $def.ref_branch = 'main'
+                $def.cf_project = 'src/cf'
+                $def.extensions = [string[]]@()
+                $c.projects[$n] = $def
                 Save-EdtWtConfig -Config $c | Out-Null
-            } $Name
+            }
         }
         Invoke-EdtCommand warmup loose 6>$null
         Should -Invoke Add-EdtProject -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $Name -eq 'loose' }
@@ -333,7 +343,7 @@ Describe 'Диспетчер edt: рабочие области' {
         Invoke-EdtCommand open demo T-1 --no-gui 6>$null
         Invoke-EdtCommand remove demo T-1 -Yes 6>$null
         Should -Invoke Invoke-EdtWorktreeClean -ModuleName EdtWorktree -Exactly 1 -ParameterFilter {
-            $WorktreeId -eq 'feature/T-1' -and $Confirm -eq $false
+            $Worktree -eq 'feature/T-1' -and $Confirm -eq $false
         }
         (Get-Content -LiteralPath $env:EDTWT_TEST_MARK -Raw).Trim() | Should -Be $wt
     }
@@ -341,15 +351,15 @@ Describe 'Диспетчер edt: рабочие области' {
     It 'remove только с веткой: нормализация префиксом, текущий каталог' {
         Invoke-EdtCommand remove T-9 --dry-run
         Should -Invoke Invoke-EdtWorktreeClean -ModuleName EdtWorktree -Exactly 1 -ParameterFilter {
-            $WorktreeId -eq 'feature/T-9' -and $WhatIf -eq $true
+            $Worktree -eq 'feature/T-9' -and $WhatIf -eq $true
         }
         Invoke-EdtCommand remove bugfix/y
-        Should -Invoke Invoke-EdtWorktreeClean -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $WorktreeId -eq 'bugfix/y' }
+        Should -Invoke Invoke-EdtWorktreeClean -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $Worktree -eq 'bugfix/y' }
     }
 
     It 'remove без аргументов - текущий worktree; проект без ветки - ошибка' {
         Invoke-EdtCommand remove
-        Should -Invoke Invoke-EdtWorktreeClean -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { -not $WorktreeId }
+        Should -Invoke Invoke-EdtWorktreeClean -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { -not $Worktree }
         { Invoke-EdtCommand remove demo } | Should -Throw '*Не указана ветка*'
     }
 
@@ -357,9 +367,14 @@ Describe 'Диспетчер edt: рабочие области' {
         { Invoke-EdtCommand remove demo T-404 } | Should -Throw '*Worktree не найден*'
     }
 
-    It 'status и update' {
+    It 'status (включая --json) и update' {
+        Mock -ModuleName EdtWorktree Write-EdtWtOutput {}
         Invoke-EdtCommand status demo
         Should -Invoke Get-EdtWorktreeList -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $ProjectName -eq 'demo' }
+        Should -Invoke Write-EdtWtOutput -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { -not $Json -and $CommandName -eq 'status' }
+        Invoke-EdtCommand status demo --json
+        Should -Invoke Get-EdtWorktreeList -ModuleName EdtWorktree -Exactly 2 -ParameterFilter { $ProjectName -eq 'demo' }
+        Should -Invoke Write-EdtWtOutput -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $Json -and $CommandName -eq 'status' }
         Invoke-EdtCommand update demo demo2 --skip-git
         Should -Invoke Update-EdtWtReference -ModuleName EdtWorktree -Exactly 1 -ParameterFilter {
             ($Project -join ',') -eq 'demo,demo2' -and $SkipGit
@@ -377,17 +392,16 @@ Describe 'Автодополнение edt' {
     }
 
     It 'подкоманды' {
-        # PowerShell сортирует подсказки ValidateSet по алфавиту.
         $r = & $script:Complete 'edt '
         $r | Sort-Object | Should -Be @('open', 'new', 'warmup', 'add', 'remove', 'status', 'mcp', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help' | Sort-Object)
     }
 
-    It 'project -> list add ext set remove' {
-        (& $script:Complete 'edt project ') | Should -Be @('list', 'add', 'ext', 'set', 'remove')
+    It 'project -> list add set ext remove' {
+        (& $script:Complete 'edt project ') | Should -Be @('list', 'add', 'set', 'ext', 'remove')
     }
 
-    It 'config -> show path set и ключи для set' {
-        (& $script:Complete 'edt config ') | Should -Be @('show', 'path', 'set')
+    It 'config -> get path set и ключи для set' {
+        (& $script:Complete 'edt config ') | Should -Be @('get', 'path', 'set')
         (& $script:Complete 'edt config set ') | Should -Contain 'paths.repos_root'
         (& $script:Complete 'edt config set edt.m') | Should -Be @('edt.max_heap')
     }
@@ -436,13 +450,12 @@ Describe 'Автодополнение edt: безопасность и ветк
 
     AfterAll { & $script:Seed }
 
-    It 'повреждённый конфиг: пусто, без исключения, файл не тронут' {
+    It 'повреждённый конфиг: проекты не подсказываются, без исключения, файл не тронут' {
         [IO.File]::WriteAllText($script:CfgFile, '{ broken')
         $before = [IO.File]::ReadAllBytes($script:CfgFile)
         { & $script:Complete 'edt project ' } | Should -Not -Throw
-        # PowerShell сам подставляет имена файлов, когда подсказок нет: наших кандидатов быть не должно.
-        (& $script:Complete 'edt project ') | Should -Not -Contain 'list'
         (& $script:Complete 'edt open ') | Should -Not -Contain 'demo'
+        (& $script:Complete 'edt project add ') | Should -Not -Contain 'loose'
         [IO.File]::ReadAllBytes($script:CfgFile) | Should -Be $before
     }
 
@@ -478,9 +491,8 @@ Describe 'Автодополнение edt: безопасность и ветк
         $r | Should -Not -Contain 'main'
         $r | Should -Not -Contain 'feature/T-5'
         foreach ($name in $r) {
-            $full = & $script:m { param($n) Resolve-EdtWtBranchName -Name $n -Prefix 'feature/' } $name
+            $full = InModuleScope EdtWorktree -Parameters @{ n = $name } { param($n) Resolve-EdtWtBranchName -Name $n -Prefix 'feature/' }
             (& git -C $script:Repo branch --list $full) | Should -Not -BeNullOrEmpty -Because $name
         }
     }
 }
-

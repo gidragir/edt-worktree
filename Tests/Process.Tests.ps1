@@ -139,3 +139,180 @@ Describe 'Invoke-EdtWtCli' {
         }
     }
 }
+
+Describe 'Confirm-EdtWtCloseProcess (B7, B9)' {
+    It 'возвращает $true без опроса и остановки, если процессов нет' {
+        $script:StopCalled = $false
+        $res = @(& $m {
+            Confirm-EdtWtCloseProcess `
+                -WorkspaceDir 'D:\ws\p\x' `
+                -GetProcesses { @() } `
+                -StopProcesses { $script:StopCalled = $true; 99 } `
+                -Reason 'для теста'
+        })
+        $res.Count | Should -Be 1
+        $res[0] | Should -BeOfType [bool]
+        $res[0] | Should -BeTrue
+        $script:StopCalled | Should -BeFalse
+    }
+
+    It 'в неинтерактивном режиме без -Yes бросает исключение и не останавливает процесс' {
+        $script:StopCalled = $false
+        {
+            & $m {
+                Confirm-EdtWtCloseProcess `
+                    -WorkspaceDir 'D:\ws\p\x' `
+                    -GetProcesses { @([pscustomobject]@{ ProcessId = 1234 }) } `
+                    -StopProcesses { $script:StopCalled = $true; 1 } `
+                    -Reason 'для теста'
+            }
+        } | Should -Throw '*-Yes*'
+        $script:StopCalled | Should -BeFalse
+    }
+
+    It 'при -Yes останавливает процесс, ждёт завершения и не пропускает счётчик в поток' {
+        $state = @{ Checks = 0; StopCalls = 0 }
+        $getProc = {
+            $state.Checks++
+            if ($state.Checks -lt 3) { return @([pscustomobject]@{ ProcessId = 1234 }) }
+            return @()
+        }.GetNewClosure()
+        $stopProc = {
+            $state.StopCalls++
+            return 42
+        }.GetNewClosure()
+        $res = @(& $m {
+            param($g, $s)
+            Confirm-EdtWtCloseProcess `
+                -WorkspaceDir 'D:\ws\p\x' `
+                -GetProcesses $g `
+                -StopProcesses $s `
+                -Reason 'для теста' `
+                -Yes `
+                -TimeoutSec 2 `
+                -PollIntervalMs 50
+        } $getProc $stopProc)
+        $res.Count | Should -Be 1
+        $res[0] | Should -BeOfType [bool]
+        $res[0] | Should -BeTrue
+        $state.StopCalls | Should -Be 1
+        $state.Checks | Should -BeGreaterOrEqual 3
+    }
+
+    It 'если процесс не завершился за таймаут — бросает EdtProcessException' {
+        $err = $null
+        try {
+            & $m {
+                Confirm-EdtWtCloseProcess `
+                    -WorkspaceDir 'D:\ws\p\x' `
+                    -GetProcesses { @([pscustomobject]@{ ProcessId = 7777 }) } `
+                    -StopProcesses { 1 } `
+                    -Reason 'для теста' `
+                    -Yes `
+                    -TimeoutSec 1 `
+                    -PollIntervalMs 50
+            }
+        } catch {
+            $err = $_
+        }
+        $err | Should -Not -BeNullOrEmpty
+        $err.Exception.GetType().Name | Should -Be 'EdtProcessException'
+        $err.Exception.Message | Should -Match '7777'
+    }
+
+    It 'при -DryRun возвращает $true без остановки и без подтверждения' {
+        $script:StopCalled = $false
+        $res = @(& $m {
+            Confirm-EdtWtCloseProcess `
+                -WorkspaceDir 'D:\ws\p\x' `
+                -GetProcesses { @([pscustomobject]@{ ProcessId = 5555 }) } `
+                -StopProcesses { $script:StopCalled = $true; 1 } `
+                -Reason 'для теста' `
+                -DryRun
+        })
+        $res.Count | Should -Be 1
+        $res[0] | Should -BeTrue
+        $script:StopCalled | Should -BeFalse
+    }
+
+    It 'в интерактивном режиме при отказе возвращает $false и не останавливает процесс' {
+        InModuleScope EdtWorktree {
+            $script:StopCalled = $false
+            Mock Test-EdtWtInteractive { $true }
+            Mock Read-EdtWtAnswer { 'n' }
+            $res = @(Confirm-EdtWtCloseProcess `
+                -WorkspaceDir 'D:\ws\p\x' `
+                -GetProcesses { @([pscustomobject]@{ ProcessId = 8888 }) } `
+                -StopProcesses { $script:StopCalled = $true; 1 } `
+                -Reason 'для теста')
+            $res.Count | Should -Be 1
+            $res[0] | Should -BeFalse
+            $script:StopCalled | Should -BeFalse
+        }
+    }
+}
+
+Describe 'Invoke-EdtWorktreeOpen -Refresh и Invoke-EdtWorktreeAdd: единое закрытие EDT (B7, B9)' {
+    BeforeEach {
+        $script:Ws = Join-Path ([System.IO.Path]::GetTempPath()) ('edtclose_' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $script:Ws -Force | Out-Null
+    }
+    AfterEach {
+        if (Test-Path -LiteralPath $script:Ws) { Remove-Item -LiteralPath $script:Ws -Recurse -Force }
+    }
+
+    It 'Invoke-EdtWorktreeOpen -Refresh использует Confirm-EdtWtCloseProcess и не пропускает лишнее в поток' {
+        InModuleScope EdtWorktree -Parameters @{ Ws = $script:Ws } {
+            param($Ws)
+            $script:OpenCtx = [EdtContext]@{
+                ProjectName  = 'p'
+                WorktreeName = 'w'
+                WorktreePath = $Ws
+                WorkspaceDir = $Ws
+                ReferenceDir = $Ws
+                Extensions   = @()
+                Config       = [EdtConfig]::new()
+            }
+            Mock Get-EdtWtConfig { [EdtConfig]::new() }
+            Mock Get-EdtWtContext { $script:OpenCtx }
+            Mock Get-EdtWtMcpPort { $null }
+            Mock Confirm-EdtWtCloseProcess { $true }
+            Mock Initialize-EdtWtWorkspace { $false }
+
+            $out = @(Invoke-EdtWorktreeOpen -Refresh -NoGui -Yes -Confirm:$false 6>$null)
+
+            $out.Count | Should -Be 0
+            Should -Invoke Confirm-EdtWtCloseProcess -Times 1 -Exactly
+        }
+    }
+
+    It 'Invoke-EdtWorktreeAdd использует Confirm-EdtWtCloseProcess и не пропускает лишнее в поток' {
+        InModuleScope EdtWorktree -Parameters @{ Ws = $script:Ws } {
+            param($Ws)
+            $script:AddCtx = [EdtContext]@{
+                ProjectName  = 'p'
+                WorktreeName = 'w'
+                WorktreePath = $Ws
+                WorkspaceDir = $Ws
+                ReferenceDir = $Ws
+                Extensions   = @()
+                Config       = [EdtConfig]::new()
+            }
+            Mock Get-EdtWtContext { $script:AddCtx }
+            Mock Find-EdtWtEdtProjects { @() }
+            Mock Resolve-EdtWtExtensionRef { 'cfe_a' }
+            Mock Get-EdtWtImportTargets { [pscustomobject]@{ Targets = @('C:\x\cfe_a') } }
+            Mock Get-EdtWtWorkspaceProcesses { @([pscustomobject]@{ ProcessId = 1 }) }
+            Mock Confirm-EdtWtCloseProcess { $true }
+            Mock Repair-EdtWtWorkspaceLocations { }
+            Mock Invoke-EdtWtCli { }
+            Mock Start-EdtWtGui { }
+
+            $out = @(Invoke-EdtWorktreeAdd cfe_a -Yes -Confirm:$false 6>$null)
+
+            $out.Count | Should -Be 0
+            Should -Invoke Confirm-EdtWtCloseProcess -Times 1 -Exactly
+            Should -Invoke Start-EdtWtGui -Times 1 -Exactly
+        }
+    }
+}
