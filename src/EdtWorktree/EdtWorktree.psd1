@@ -31,6 +31,7 @@
         'Update-EdtSelf'
         'Uninstall-EdtWorktree'
         'Test-EdtEnvironment'
+        'Get-EdtMcpEndpoint'
     )
 
     FormatsToProcess  = @('EdtWorktree.format.ps1xml')

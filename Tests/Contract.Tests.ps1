@@ -29,6 +29,7 @@ BeforeAll {
         'Update-EdtSelf'
         'Uninstall-EdtWorktree'
         'Test-EdtEnvironment'
+        'Get-EdtMcpEndpoint'
     )
 }
 

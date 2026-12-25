@@ -998,3 +998,140 @@ Describe 'Wait-EdtWtMcpReady' {
         Should -Invoke Test-EdtWtMcpEndpoint -ModuleName EdtWorktree -ParameterFilter { $TimeoutSec -eq 5 }
     }
 }
+
+Describe 'Get-EdtMcpEndpoint' {
+    BeforeAll {
+        $script:EpRoot = Join-Path $script:TestCfg.Root 'endpoint'
+        $script:EpWs = Join-Path $script:EpRoot 'ws'
+        $repos = Join-Path $script:EpRoot 'repos'
+        $repo = (New-EdtWtTestRepo -Root $repos -Name 'retail').RepoPath
+        $script:CodeA = Join-Path $script:EpRoot 'wt\task-a'
+        $script:CodeB = Join-Path $script:EpRoot 'wt\Задача б'
+        foreach ($pair in @(@($script:CodeA, 'feature/a'), @($script:CodeB, 'feature/b'))) {
+            $out = & git -C $repo worktree add -q -b $pair[1] $pair[0] 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "git worktree add: $out" }
+        }
+        $cfg = @{ version = 3; paths = @{ repos_root = $repos; workspaces_root = ($script:EpWs -replace '\\', '/') } }
+        [IO.File]::WriteAllText($env:EDT_CONFIG_PATH, ($cfg | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+
+        # Область; Port - записать в prefs, Run - PID запущенной на ней IDE.
+        function Add-TestWs([string]$Name, $Port, $Run) {
+            $ws = Join-Path $script:EpWs $Name
+            New-Item -ItemType Directory -Force -Path $ws | Out-Null
+            if ($Port) { & $script:Mod { param($w, $p) Set-EdtWtMcpPort -WorkspaceDir $w -Port $p } $ws $Port }
+            if ($Run) { $script:Running[$ws] = $Run }
+        }
+    }
+
+    AfterAll {
+        Remove-Item -LiteralPath $env:EDT_CONFIG_PATH -Force -ErrorAction SilentlyContinue
+    }
+
+    BeforeEach {
+        if (Test-Path -LiteralPath $script:EpWs) { Remove-Item -LiteralPath $script:EpWs -Recurse -Force }
+        $script:Running = @{}
+        # Порт -> слушатель: own, foreign; нет ключа - никто.
+        $script:Listeners = @{}
+        $script:Probe = @{}
+        Mock -ModuleName EdtWorktree Get-EdtWtWorkspaceProcesses {
+            if ($script:Running.ContainsKey($WorkspaceDir)) { [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = $script:Running[$WorkspaceDir] } }
+        }
+        Mock -ModuleName EdtWorktree Get-EdtWtPortOwner {
+            $who = $script:Listeners[$Port]
+            [pscustomobject]@{
+                Listening = [bool]$who
+                IsOwner   = $who -eq 'own'
+                ProcessId = if ($who -eq 'own') { $script:Running[$WorkspaceDir] } elseif ($who) { 999 }
+            }
+        }
+        Mock -ModuleName EdtWorktree Test-EdtWtMcpEndpoint { [pscustomobject]@{ State = $script:Probe[$Port] } }
+    }
+
+    It 'две области retail показывают разные CodePath' {
+        Add-TestWs 'retail\feature-a' 32911 101
+        Add-TestWs 'retail\feature-b' 32912 102
+        $rows = @(Get-EdtMcpEndpoint)
+        $rows.Count | Should -Be 2
+        $rows.Project | Should -Be @('retail', 'retail')
+        $rows.Worktree | Should -Be @('feature-a', 'feature-b')
+        $rows[0].CodePath | Should -Be $script:CodeA
+        $rows[1].CodePath | Should -Be $script:CodeB
+        $rows[0].Workspace | Should -Be (Join-Path $script:EpWs 'retail\feature-a')
+    }
+
+    It 'строка - только у области с портом или запущенной IDE; без клона CodePath пуст' {
+        Add-TestWs 'retail\feature-a' $null $null
+        Add-TestWs 'retail\_reference' $null $null
+        Add-TestWs 'retail\feature-b' 32912 $null
+        Add-TestWs 'noclone\x' $null 103
+        $rows = @(Get-EdtMcpEndpoint)
+        $rows.Project | Should -Be @('noclone', 'retail')
+        $rows.Worktree | Should -Be @('x', 'feature-b')
+        $rows[0].CodePath | Should -Be ''
+    }
+
+    It 'запущенная IDE без mcpServerPort - порт 8765 и его URL' {
+        Add-TestWs 'retail\feature-a' $null 101
+        $row = Get-EdtMcpEndpoint
+        $row.Port | Should -Be 8765
+        $row.Url | Should -Be 'http://localhost:8765/mcp'
+        $row.ProcessId | Should -Be 101
+        $row.State | Should -Be 'no-mcp'
+        $row.PSObject.TypeNames | Should -Contain 'EdtWorktree.McpEndpoint'
+        $row.PSObject.Properties.Name | Should -Be @('Project', 'Worktree', 'CodePath', 'Workspace', 'Port', 'Url', 'ProcessId', 'State')
+    }
+
+    It 'различает все состояния' {
+        Add-TestWs 'p\1ready' 32901 1
+        Add-TestWs 'p\2loading' 32902 2
+        Add-TestWs 'p\3nomcp' 32903 3
+        Add-TestWs 'p\4conflict' 32904 4
+        Add-TestWs 'p\5unknown' 32905 5
+        Add-TestWs 'p\6closed' 32906 $null
+        $script:Listeners = @{ 32901 = 'own'; 32902 = 'own'; 32904 = 'foreign'; 32905 = 'own'; 32906 = 'foreign' }
+        $script:Probe = @{ 32901 = 'ready'; 32902 = 'loading'; 32905 = 'unknown' }
+        $rows = @(Get-EdtMcpEndpoint)
+        $rows.State | Should -Be @('ready', 'loading', 'no-mcp', 'conflict', 'unknown', 'closed')
+        $rows.ProcessId | Should -Be @(1, 2, 3, 4, 5, $null)
+        Should -Invoke Test-EdtWtMcpEndpoint -ModuleName EdtWorktree -Exactly 3
+    }
+
+    It '-ProjectName ограничивает выборку' {
+        Add-TestWs 'retail\feature-a' 32911 $null
+        Add-TestWs 'other\x' 32912 $null
+        @(Get-EdtMcpEndpoint -ProjectName retail).Project | Should -Be @('retail')
+        @(Get-EdtMcpEndpoint retail).Project | Should -Be @('retail')
+    }
+
+    It '-Json без строк - [] и ничего больше (корень: <Name>)' -TestCases @(
+        @{ Name = 'нет'; Create = $false }
+        @{ Name = 'пустой'; Create = $true }
+    ) {
+        param($Create)
+        if ($Create) { New-Item -ItemType Directory -Force -Path $script:EpWs | Out-Null }
+        $out = @(Get-EdtMcpEndpoint -Json *>&1)
+        $out.Count | Should -Be 1
+        $out[0] | Should -BeExactly '[]'
+    }
+
+    It '-Json - одна строка с массивом (областей: <Count>)' -TestCases @(
+        @{ Count = 1 }
+        @{ Count = 2 }
+    ) {
+        param($Count)
+        foreach ($i in 1..$Count) { Add-TestWs "retail\w$i" (32910 + $i) $null }
+        $out = @(Get-EdtMcpEndpoint -Json *>&1)
+        $out.Count | Should -Be 1
+        $out[0] | Should -BeOfType [string]
+        $out[0] | Should -Match '^\[\{.*\}\]$'
+        $data = $out[0] | ConvertFrom-Json -NoEnumerate
+        $data.Count | Should -Be $Count
+        $data[0].State | Should -Be 'closed'
+        $data[0].Port | Should -Be 32911
+        $data[0].ProcessId | Should -BeNullOrEmpty
+    }
+
+    It 'без строк и без -Json не возвращает объектов' {
+        @(Get-EdtMcpEndpoint 6>$null).Count | Should -Be 0
+    }
+}

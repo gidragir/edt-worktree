@@ -133,5 +133,37 @@
         </TableRowEntries>
       </TableControl>
     </View>
+    <View>
+      <Name>EdtWorktree.McpEndpoint</Name>
+      <ViewSelectedBy>
+        <TypeName>EdtWorktree.McpEndpoint</TypeName>
+      </ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Project</Label></TableColumnHeader>
+          <TableColumnHeader><Label>Worktree</Label></TableColumnHeader>
+          <TableColumnHeader><Label>Port</Label></TableColumnHeader>
+          <TableColumnHeader><Label>State</Label></TableColumnHeader>
+          <TableColumnHeader><Label>ProcessId</Label></TableColumnHeader>
+          <TableColumnHeader><Label>Url</Label></TableColumnHeader>
+          <TableColumnHeader><Label>CodePath</Label></TableColumnHeader>
+          <TableColumnHeader><Label>Workspace</Label></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries>
+          <TableRowEntry>
+            <TableColumnItems>
+              <TableColumnItem><PropertyName>Project</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Worktree</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Port</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>State</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>ProcessId</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Url</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>CodePath</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Workspace</PropertyName></TableColumnItem>
+            </TableColumnItems>
+          </TableRowEntry>
+        </TableRowEntries>
+      </TableControl>
+    </View>
   </ViewDefinitions>
 </Configuration>
