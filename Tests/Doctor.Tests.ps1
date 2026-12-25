@@ -42,6 +42,15 @@ Describe 'Test-EdtEnvironment (edt doctor)' {
         $row.Hint | Should -Match 'switch develop'
     }
 
+    It 'проект без ref_branch и cf_project получает дефолт pre-prod (B13)' {
+        New-EdtWtTestRepo -Root $script:R -Name 'p' -Branch 'main' -Projects @{ 'src/cf' = 'Configuration' } | Out-Null
+        Set-DoctorConfig -Projects @{ p = @{} }
+        $row = Invoke-Doctor | Where-Object { $_.Name -match 'ветка' }
+        $row.Status | Should -Be 'Fail'
+        $row.Detail | Should -Match 'pre-prod'
+        $row.Hint | Should -Match 'switch pre-prod'
+    }
+
     It 'новое расширение - Warn с edt project ext' {
         New-EdtWtTestRepo -Root $script:R -Name 'p' -Branch 'main' -Projects @{ 'src/cf' = 'Configuration'; 'src/cfe_ad' = 'Extension' } | Out-Null
         Set-DoctorConfig -Projects @{ p = @{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = @() } }

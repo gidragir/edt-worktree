@@ -7,8 +7,9 @@ function Invoke-EdtWorktreeWarmup {
     <#
       Собирает эталонную рабочую область _reference из клона проекта.
       Захватывает файловый замок на уровне операции ($script:EdtWtWarmupLockName)
-      перед обновлением клона и проверками, а затем освобождает его прямо перед
-      вызовом Invoke-EdtWtSafeWarmup, поскольку та повторно захватывает этот же замок.
+      перед обновлением клона и удерживает его непрерывно до завершения замены
+      эталона (передаёт -SkipLock в Invoke-EdtWtSafeWarmup). При -SkipLock
+      ожидается, что замок уже удерживается вызывающим.
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
     param(
@@ -19,7 +20,9 @@ function Invoke-EdtWorktreeWarmup {
 
         [switch]$SkipGit,
 
-        [switch]$DryRun
+        [switch]$DryRun,
+
+        [switch]$SkipLock
     )
 
     $isDryRun = $WhatIfPreference -or $DryRun
@@ -35,7 +38,7 @@ function Invoke-EdtWorktreeWarmup {
     $lock = $null
 
     try {
-        if (-not $isDryRun) {
+        if (-not $isDryRun -and -not $SkipLock) {
             $lock = Enter-EdtWtFileLock -Path $lockPath -Description "прогрев эталона $($ctx.ProjectName)"
         }
 
@@ -139,16 +142,10 @@ function Invoke-EdtWorktreeWarmup {
             return
         }
 
-        # 7. Передаём владение замком Invoke-EdtWtSafeWarmup, чтобы избежать самоблокировки
-        #    (Services/Workspace.ps1 повторно вызывает Enter-EdtWtFileLock на том же пути).
-        if ($null -ne $lock) {
-            Exit-EdtWtFileLock -Handle $lock -Path $lockPath
-            $lock = $null
-        }
-
+        # 7. Замок остаётся удержанным непрерывно до завершения замены эталона.
         $commit = (@(Invoke-EdtWtGit -C $ctx.CloneDir rev-parse HEAD 2>$null) -join '').Trim()
         $allNamesArr = $allNames.ToArray()
-        Invoke-EdtWtSafeWarmup -Context $ctx -Build {
+        Invoke-EdtWtSafeWarmup -Context $ctx -SkipLock -Build {
             param($dir)
             Invoke-EdtWtCli -Context $cliContext -WorkspaceDir $dir -Commands $batch.ToArray() -BatchName 'warmup_batch.txt'
             $missing = Get-EdtWtUnbuiltProjects -WorkspaceDir $dir -ProjectNames $allNamesArr
@@ -216,6 +213,8 @@ function Update-EdtWtReference {
             Seconds    = 0
         }
         $stepStarted = Get-Date
+        $lockPath = ''
+        $lock = $null
 
         try {
             if ($null -eq $cfg.projects -or -not $cfg.projects.ContainsKey($name)) {
@@ -230,6 +229,10 @@ function Update-EdtWtReference {
             }
 
             $ctx = Get-EdtWtContext -Path $repo -ProjectName $name
+            if (-not $isDryRun) {
+                $lockPath = Join-Path (Split-Path -Parent $ctx.ReferenceDir) $script:EdtWtWarmupLockName
+                $lock = Enter-EdtWtFileLock -Path $lockPath -Description "прогрев эталона $name"
+            }
             Assert-EdtWtReferenceFree -Context $ctx
 
             if (-not $SkipGit) {
@@ -259,6 +262,7 @@ function Update-EdtWtReference {
                 ProjectName = $name
                 Path        = $repo
                 SkipGit     = $true
+                SkipLock    = $true
             }
             if ($isDryRun) {
                 $warmupParams['DryRun'] = $true
@@ -278,6 +282,10 @@ function Update-EdtWtReference {
             $row.Status = 'skipped'
             $row.Detail = $_.Exception.Message
             Write-Host "    [$name] пропуск: $($_.Exception.Message)" -ForegroundColor Yellow
+        } finally {
+            if ($null -ne $lock) {
+                Exit-EdtWtFileLock -Handle $lock -Path $lockPath
+            }
         }
 
         $row.Seconds = [int]((Get-Date) - $stepStarted).TotalSeconds

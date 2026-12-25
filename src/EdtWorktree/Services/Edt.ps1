@@ -21,21 +21,6 @@ function ConvertTo-EdtWtHeapMb {
     return [int]$n
 }
 
-function ConvertTo-EdtWtHeapGb {
-    <#
-      Размер кучи из конфига ('16g', '8192m') в целые гигабайты.
-      Мегабайты округляются вниз: Xmx больше заданного превысил бы лимит пользователя.
-    #>
-    [CmdletBinding()]
-    [OutputType([int])]
-    param(
-        [Parameter(Mandatory)][string]$Value
-    )
-
-    $mb = ConvertTo-EdtWtHeapMb -Value $Value
-    return [int][math]::Floor($mb / 1024)
-}
-
 function Read-EdtWtIni {
     <#
       Единый помощник чтения 1cedt.ini рядом с 1cedt.exe / 1cedtcli.exe.
@@ -106,9 +91,9 @@ function Find-EdtWtCli {
 
     if (-not $PSBoundParameters.ContainsKey('SearchRoots')) {
         $SearchRoots = @(
-            (Join-Path -Path $env:ProgramFiles -ChildPath '1C'),
-            (Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Programs' -AdditionalChildPath '1C'),
-            (Join-Path -Path ${env:ProgramFiles(x86)} -ChildPath '1C')
+            if ($env:ProgramFiles) { Join-Path -Path $env:ProgramFiles -ChildPath '1C' }
+            if ($env:LOCALAPPDATA) { Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Programs' -AdditionalChildPath '1C' }
+            if (${env:ProgramFiles(x86)}) { Join-Path -Path ${env:ProgramFiles(x86)} -ChildPath '1C' }
         )
     }
 
@@ -325,22 +310,32 @@ function Resolve-EdtWtGuiVmArgs {
     $ini = Read-EdtWtIni -EdtPath $guiPath
     if (-not $ini -or $ini.VmArgs.Count -eq 0) { return $null }
 
+    $xmxArg = $null
+    $targetMb = 0
     if ($MaxHeap) {
-        $targetGb = ConvertTo-EdtWtHeapGb -Value $MaxHeap
+        $targetMb = ConvertTo-EdtWtHeapMb -Value $MaxHeap
+        $xmxArg = ($targetMb % 1024 -eq 0) ? "-Xmx$([int]($targetMb / 1024))g" : "-Xmx${targetMb}m"
+        if ($targetMb -lt 4096) {
+            Write-Warning "Рекомендуемый минимум кучи для GUI 1C:EDT — 4g; применяется заданное значение $xmxArg."
+        }
     } else {
         $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
         $freeCommitGb = $os ? [math]::Floor($os.FreeVirtualMemory / 1MB) : 0
         # Половина свободного commit-лимита, но не больше 16 ГБ: оставляем место платформе 1С.
-        $targetGb = [math]::Min(16, [math]::Floor($freeCommitGb / 2))
+        $autoGb = [math]::Min(16, [math]::Floor($freeCommitGb / 2))
+        if ($autoGb -lt 4) { return $null }
+        $targetMb = [int]($autoGb * 1024)
+        $xmxArg = "-Xmx${autoGb}g"
     }
-    if ($targetGb -lt 4) { return $null }
 
     $vmargs = @($ini.VmArgs | Where-Object { $_ -notmatch '^-Xmx' })
-    $vmargs += "-Xmx${targetGb}g"
+    $vmargs += $xmxArg
 
     return [PSCustomObject]@{
-        Args      = [string[]]$vmargs
-        MaxHeapGb = $targetGb
+        Args       = [string[]]$vmargs
+        MaxHeapGb  = [int][math]::Floor($targetMb / 1024)
+        MaxHeapMb  = $targetMb
+        MaxHeapArg = $xmxArg
     }
 }
 
@@ -359,28 +354,42 @@ function Resolve-EdtWtJvmArgs {
 
     $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
     $freeCommitGb = $os ? [math]::Floor($os.FreeVirtualMemory / 1MB) : 0
+    # Оставляем 4 ГБ запаса под саму JVM, EDT и остальную систему.
+    $budgetMb = [math]::Max(2048, ($freeCommitGb - 4) * 1024)
 
+    $explicitConfigured = $false
+    $targetMb = 0
     if ($MaxHeap) {
-        $targetGb = ConvertTo-EdtWtHeapGb -Value $MaxHeap
+        $targetMb = ConvertTo-EdtWtHeapMb -Value $MaxHeap
+        $explicitConfigured = $true
+    } elseif ($JvmArgs -match '-Xmx(\d+\s*[gGmM])') {
+        $configuredMb = ConvertTo-EdtWtHeapMb -Value $Matches[1]
+        $targetMb = [math]::Min($configuredMb, $budgetMb)
+        $explicitConfigured = $true
     } else {
-        $currentGb = 0
-        if ($JvmArgs -match '-Xmx(\d+)g') { $currentGb = [int]$Matches[1] }
-        # Оставляем 4 ГБ запаса под саму JVM, EDT и остальную систему.
-        $budgetGb = [math]::Max(2, $freeCommitGb - 4)
-        $targetGb = ($currentGb -gt 0 -and $currentGb -le $budgetGb) ? $currentGb : $budgetGb
+        $targetMb = $budgetMb
     }
-    if ($targetGb -lt 2) { $targetGb = 2 }
 
-    $minGb = [math]::Max(1, [math]::Min(2, [math]::Floor($targetGb / 4)))
+    $xmxArg = ($targetMb % 1024 -eq 0) ? "-Xmx$([int]($targetMb / 1024))g" : "-Xmx${targetMb}m"
+    if ($explicitConfigured -and $targetMb -lt 2048) {
+        Write-Warning "Рекомендуемый минимум кучи для 1cedtcli — 2g; применяется заданное значение $xmxArg."
+    }
 
-    $result = $JvmArgs -replace '-Xmx\d+[gGmM]', "-Xmx${targetGb}g"
-    if ($result -notmatch '-Xmx') { $result = "$result -Xmx${targetGb}g".Trim() }
-    $result = $result -replace '-Xms\d+[gGmM]', "-Xms${minGb}g"
+    $minMb = [int][math]::Min($targetMb, [math]::Max(128, [math]::Min(2048, [math]::Floor($targetMb / 4))))
+    $xmsArg = ($minMb % 1024 -eq 0) ? "-Xms$([int]($minMb / 1024))g" : "-Xms${minMb}m"
+
+    $result = $JvmArgs -replace '-Xmx\d+[gGmM]', $xmxArg
+    if ($result -notmatch '-Xmx') { $result = "$result $xmxArg".Trim() }
+    $result = $result -replace '-Xms\d+[gGmM]', $xmsArg
 
     return [PSCustomObject]@{
         Args         = $result
-        MaxHeapGb    = $targetGb
-        MinHeapGb    = $minGb
+        MaxHeapGb    = [int][math]::Floor($targetMb / 1024)
+        MaxHeapMb    = $targetMb
+        MaxHeapArg   = $xmxArg
+        MinHeapGb    = [int][math]::Floor($minMb / 1024)
+        MinHeapMb    = $minMb
+        MinHeapArg   = $xmsArg
         FreeCommitGb = $freeCommitGb
     }
 }
@@ -511,7 +520,7 @@ function Start-EdtWtGui {
     $guiArgs += @('-data', "`"$workspaceDir`"")
     $guiVm = Resolve-EdtWtGuiVmArgs -Context $Context -MaxHeap $guiMaxHeap
     if ($guiVm) {
-        Write-Host "    JVM GUI: -Xmx$($guiVm.MaxHeapGb)g (в 1cedt.ini задано 4g)" -ForegroundColor Gray
+        Write-Host "    JVM GUI: $($guiVm.MaxHeapArg) (в 1cedt.ini задано 4g)" -ForegroundColor Gray
         $guiArgs += '-vmargs'
         # Start-Process не берёт элементы в кавычки: строка ini с пробелом
         # (-XX:CompileCommand=exclude <метод>) рвётся надвое и ломает запуск JVM.
@@ -582,7 +591,7 @@ function Invoke-EdtWtCli {
     $Commands | ForEach-Object { Write-Host "       $_" -ForegroundColor DarkGray }
 
     $jvm = Resolve-EdtWtJvmArgs -JvmArgs $baseJvmArgs -MaxHeap $MaxHeap
-    Write-Host "    -> JVM: -Xmx$($jvm.MaxHeapGb)g -Xms$($jvm.MinHeapGb)g (свободный commit: $($jvm.FreeCommitGb) ГБ)" -ForegroundColor Gray
+    Write-Host "    -> JVM: $($jvm.MaxHeapArg) $($jvm.MinHeapArg) (свободный commit: $($jvm.FreeCommitGb) ГБ)" -ForegroundColor Gray
 
     $edtArgs = "-data `"$WorkspaceDir`" -timeout $timeoutSec -file `"$batchFile`" -vmargs $($jvm.Args) -Dorg.eclipse.core.resources.refresh=true"
 

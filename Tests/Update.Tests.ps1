@@ -23,7 +23,7 @@ Describe 'Update-EdtWtBranch' {
 
     It 'отказывается трогать каталог с незакоммиченными изменениями' {
         # Задание по расписанию не должно затирать чью-то работу.
-        Mock -ModuleName EdtWorktree -CommandName git -MockWith { return @(' M src/cf/x.bsl') }
+        Mock -ModuleName EdtWorktree -CommandName git -MockWith { $global:LASTEXITCODE = 0; return @(' M src/cf/x.bsl') }
 
         $r = & (Get-Module EdtWorktree) {
             param($p) Update-EdtWtBranch -WorktreePath $p -Branch 'pre-prod' -Remote 'origin'
@@ -35,6 +35,7 @@ Describe 'Update-EdtWtBranch' {
 
     It 'отказывается работать при другой ветке в каталоге' {
         Mock -ModuleName EdtWorktree -CommandName git -MockWith {
+            $global:LASTEXITCODE = 0
             if ($args -contains 'status') { return @() }
             if ($args -contains '--abbrev-ref') { return 'feature-X' }
             return @()
@@ -46,6 +47,67 @@ Describe 'Update-EdtWtBranch' {
 
         $r.Success | Should -BeFalse
         $r.Message | Should -BeLike '*ожидалась*'
+    }
+
+    It 'бросает EdtGitException, если git status завершается с ошибкой (B4)' {
+        Mock -ModuleName EdtWorktree -CommandName Invoke-EdtWtGit -MockWith {
+            $global:LASTEXITCODE = 128
+            return 'fatal: not a git repository'
+        }
+        $caught = InModuleScope EdtWorktree -Parameters @{ p = $script:Wt } {
+            param($p)
+            try {
+                $r = Update-EdtWtBranch -WorktreePath $p -Branch 'pre-prod' -Remote 'origin'
+                return "NO_THROW:$($r.Success)"
+            } catch {
+                return $_.Exception.GetType().Name
+            }
+        }
+        $caught | Should -Be 'EdtGitException'
+    }
+
+    It 'бросает EdtGitException, если remote/branch не существует (B4)' {
+        Mock -ModuleName EdtWorktree -CommandName Invoke-EdtWtGit -MockWith {
+            if ($args -contains 'status') { $global:LASTEXITCODE = 0; return @() }
+            if ($args -contains '--abbrev-ref') { $global:LASTEXITCODE = 0; return @('pre-prod') }
+            if ($args -contains 'fetch') { $global:LASTEXITCODE = 0; return @() }
+            if ($args -contains 'show-ref') { $global:LASTEXITCODE = 1; return @() }
+            if ($args -contains 'rev-list') { $global:LASTEXITCODE = 128; return @() }
+            $global:LASTEXITCODE = 0
+            return @()
+        }
+        $caught = InModuleScope EdtWorktree -Parameters @{ p = $script:Wt } {
+            param($p)
+            try {
+                $r = Update-EdtWtBranch -WorktreePath $p -Branch 'pre-prod' -Remote 'origin'
+                return "NO_THROW:$($r.Success)"
+            } catch {
+                return $_.Exception.GetType().Name
+            }
+        }
+        $caught | Should -Be 'EdtGitException'
+    }
+
+    It 'бросает EdtGitException, если git rev-list завершается с ошибкой (B4)' {
+        Mock -ModuleName EdtWorktree -CommandName Invoke-EdtWtGit -MockWith {
+            if ($args -contains 'status') { $global:LASTEXITCODE = 0; return @() }
+            if ($args -contains '--abbrev-ref') { $global:LASTEXITCODE = 0; return @('pre-prod') }
+            if ($args -contains 'fetch') { $global:LASTEXITCODE = 0; return @() }
+            if ($args -contains 'show-ref') { $global:LASTEXITCODE = 0; return @() }
+            if ($args -contains 'rev-list') { $global:LASTEXITCODE = 128; return 'fatal: bad revision' }
+            $global:LASTEXITCODE = 0
+            return @()
+        }
+        $caught = InModuleScope EdtWorktree -Parameters @{ p = $script:Wt } {
+            param($p)
+            try {
+                $r = Update-EdtWtBranch -WorktreePath $p -Branch 'pre-prod' -Remote 'origin'
+                return "NO_THROW:$($r.Success)"
+            } catch {
+                return $_.Exception.GetType().Name
+            }
+        }
+        $caught | Should -Be 'EdtGitException'
     }
 }
 
@@ -197,6 +259,55 @@ Describe 'Update-EdtWtReference' -Tag 'Slow' {
     It 'ключей -Validate и -MaxHeap у update больше нет' {
         $p = InModuleScope EdtWorktree { (Get-Command Update-EdtWtReference).Parameters.Keys }
         foreach ($k in 'Validate', 'MaxHeap') { $p | Should -Not -Contain $k }
+    }
+
+    It 'B8: заблокированный проект (.edtwt-warmup.lock) получает статус skipped без обновления клона и сборки' {
+        $lockPath = Join-Path $script:Wss 'p\.edtwt-warmup.lock'
+        $held = InModuleScope EdtWorktree -Parameters @{ lp = $lockPath } {
+            param($lp) Enter-EdtWtFileLock -Path $lp -Description 'other'
+        }
+        Mock -ModuleName EdtWorktree -CommandName Update-EdtWtBranch -MockWith {
+            [PSCustomObject]@{ Success = $true; Message = 'ok' }
+        }
+        try {
+            $report = @(InModuleScope EdtWorktree {
+                Update-EdtWtReference -Project 'p' -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }
+            })
+        } finally {
+            InModuleScope EdtWorktree -Parameters @{ h = $held; lp = $lockPath } {
+                param($h, $lp) Exit-EdtWtFileLock -Handle $h -Path $lp
+            }
+        }
+        $report[0].Status | Should -Be 'skipped'
+        $report[0].Detail | Should -BeLike '*Блокировка занята*'
+        Should -Invoke Update-EdtWtBranch -ModuleName EdtWorktree -Times 0 -Exactly
+        Should -Invoke Invoke-EdtWorktreeWarmup -ModuleName EdtWorktree -Times 0 -Exactly
+    }
+
+    It 'B8: Update-EdtWtReference держит замок во время обновления клона и передаёт -SkipLock в warmup' {
+        $lockPath = Join-Path $script:Wss 'p\.edtwt-warmup.lock'
+        $script:HeldDuringBranchUpdate = $false
+        $script:HeldDuringWarmup = $false
+        Mock -ModuleName EdtWorktree -CommandName Update-EdtWtBranch -MockWith {
+            $script:HeldDuringBranchUpdate = try {
+                $s = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+                $s.Dispose(); $false
+            } catch [System.IO.IOException] { $true }
+            [PSCustomObject]@{ Success = $true; Message = 'ok' }
+        }
+        Mock -ModuleName EdtWorktree -CommandName Invoke-EdtWorktreeWarmup -MockWith {
+            $script:HeldDuringWarmup = try {
+                $s = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+                $s.Dispose(); $false
+            } catch [System.IO.IOException] { $true }
+        }
+        $report = @(InModuleScope EdtWorktree {
+            Update-EdtWtReference -Project 'p' -Confirm:$false 6>&1 | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] }
+        })
+        $report[0].Status | Should -Be 'updated'
+        $script:HeldDuringBranchUpdate | Should -BeTrue
+        $script:HeldDuringWarmup | Should -BeTrue
+        Should -Invoke Invoke-EdtWorktreeWarmup -ModuleName EdtWorktree -Times 1 -Exactly -ParameterFilter { $ProjectName -eq 'p' -and $SkipGit -and $SkipLock }
     }
 }
 

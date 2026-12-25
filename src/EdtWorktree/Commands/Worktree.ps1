@@ -130,19 +130,16 @@ function Invoke-EdtWorktreeOpen {
     }
 
     if ($Refresh -and (Test-Path -LiteralPath $ctx.WorkspaceDir)) {
-        $running = @(Get-EdtWtWorkspaceProcesses -WorkspaceDir $ctx.WorkspaceDir)
-        if ($running.Count -gt 0) {
-            $pids = ($running | ForEach-Object { $_.ProcessId }) -join ', '
-            if ($isDryRun) {
-                Write-Host "    [dry-run] Будет запрошено закрытие EDT (PID: $pids) на $($ctx.WorkspaceDir)." -ForegroundColor Yellow
-            } else {
-                $closePrompt = "Закрыть работающий EDT (PID: $pids) на '$($ctx.WorkspaceDir)' для пересоздания области (-Refresh)? Несохранённые изменения будут потеряны."
-                if (-not (Confirm-EdtWtAction -Prompt $closePrompt -Yes:$Yes)) {
-                    Write-Host 'Отменено.' -ForegroundColor Yellow
-                    return
-                }
-                Stop-EdtWtProcesses -WorkspaceDir $ctx.WorkspaceDir | Out-Null
-            }
+        $closed = Confirm-EdtWtCloseProcess `
+            -WorkspaceDir $ctx.WorkspaceDir `
+            -GetProcesses { Get-EdtWtWorkspaceProcesses -WorkspaceDir $ctx.WorkspaceDir } `
+            -StopProcesses { $null = Stop-EdtWtProcesses -WorkspaceDir $ctx.WorkspaceDir } `
+            -Reason 'для пересоздания области (-Refresh)' `
+            -Yes:$Yes `
+            -DryRun:$isDryRun
+        if (-not $closed) {
+            Write-Host 'Отменено.' -ForegroundColor Yellow
+            return
         }
     }
 
@@ -320,7 +317,7 @@ function Invoke-EdtWorktreeNew {
         if ($PSBoundParameters.ContainsKey('McpPort')) {
             $openParams['McpPort'] = $McpPort
         }
-        Invoke-EdtWorktreeOpen @openParams
+        $null = Invoke-EdtWorktreeOpen @openParams
     }
 
     return $wtPath
@@ -375,12 +372,16 @@ function Invoke-EdtWorktreeAdd {
         $pids = ($running | ForEach-Object { $_.ProcessId }) -join ', '
         Write-Host "    На этой рабочей области запущен EDT (PID: $pids)." -ForegroundColor Yellow
         if (-not $isDryRun) {
-            $closePrompt = "Закрыть EDT (PID: $pids) для импорта расширений? Несохранённые изменения будут потеряны."
-            if (-not (Confirm-EdtWtAction -Prompt $closePrompt -Yes:$Yes)) {
+            $closed = Confirm-EdtWtCloseProcess `
+                -WorkspaceDir $ctx.WorkspaceDir `
+                -GetProcesses { Get-EdtWtWorkspaceProcesses -WorkspaceDir $ctx.WorkspaceDir } `
+                -StopProcesses { $null = Stop-EdtWtProcesses -WorkspaceDir $ctx.WorkspaceDir } `
+                -Reason 'для импорта расширений' `
+                -Yes:$Yes
+            if (-not $closed) {
                 Write-Host 'Отменено. Сохраните работу и повторите, либо импортируйте через File > Import в самом EDT.' -ForegroundColor Yellow
                 return
             }
-            Stop-EdtWtProcesses -WorkspaceDir $ctx.WorkspaceDir | Out-Null
         }
     }
 
@@ -442,7 +443,17 @@ function Invoke-EdtWorktreeClean {
     $cfg = Get-EdtWtConfig
     $ctx = if ($Project -and $Worktree -and -not $Path) {
         $branch = Resolve-EdtWtBranchName -Name $Worktree -Prefix ($cfg.git.branch_prefix ?? '')
-        $resolvedPath = Get-EdtWtWorktreeDir -Project $Project -Branch $branch
+        $resolvedPath = $null
+        try {
+            $resolvedPath = Get-EdtWtWorktreeDir -Project $Project -Branch $branch
+        } catch {
+            $cloneFallback = $cfg.paths.repos_root ? (Join-Path $cfg.paths.repos_root $Project) : $null
+            if ($cloneFallback -and (Test-Path -LiteralPath $cloneFallback)) {
+                $resolvedPath = $cloneFallback
+            } else {
+                throw
+            }
+        }
         Get-EdtWtContext -Path $resolvedPath -ProjectName $Project
     } else {
         Get-EdtWtContext -Path $Path -ProjectName $Project
@@ -457,30 +468,84 @@ function Invoke-EdtWorktreeClean {
         throw "Эталонная рабочая область '$($script:EdtWtReferenceDirName)' не удаляется этой командой. Пересоберите её командой 'edt warmup'."
     }
 
-    $branchGuess = $Worktree ? $Worktree : $ctx.Branch
-    $wtPath = $branchGuess ? (Get-EdtWtWorktreePathForBranch -RepoPath $ctx.CloneDir -Branch $branchGuess) : $null
-    if (-not $wtPath -and -not $Worktree) {
-        $wtPath = $ctx.WorktreePath
+    $registeredList = @(Get-EdtWtWorktreeList -RepoPath $ctx.CloneDir)
+    $branchGuess = $Worktree ? $Worktree : (($ctx.Branch -and $ctx.Branch -ne 'HEAD') ? $ctx.Branch : $null)
+    $prefixedBranch = $Worktree ? (Resolve-EdtWtBranchName -Name $Worktree -Prefix ($cfg.git.branch_prefix ?? '')) : $null
+
+    $registeredWt = $null
+    if ($branchGuess) {
+        $registeredWt = $registeredList | Where-Object { $_.Branch -eq $branchGuess } | Select-Object -First 1
     }
+    if (-not $registeredWt -and $prefixedBranch -and $prefixedBranch -ne $branchGuess) {
+        $registeredWt = $registeredList | Where-Object { $_.Branch -eq $prefixedBranch } | Select-Object -First 1
+    }
+    if (-not $registeredWt -and -not $Worktree -and $ctx.WorktreePath) {
+        $registeredWt = $registeredList | Where-Object { $_.Path -and (Test-EdtWtSamePath -A $_.Path -B $ctx.WorktreePath) } | Select-Object -First 1
+    }
+    if (-not $registeredWt -and $Worktree) {
+        $registeredWt = $registeredList | Where-Object { $_.Path -and ((ConvertTo-EdtWtSafeName (Split-Path -Leaf $_.Path)) -eq $targetName) } | Select-Object -First 1
+    }
+
+    $expectedWtPath = $cfg.paths.worktrees_root ? (Join-Path $cfg.paths.worktrees_root $ctx.ProjectName $targetName) : $null
+    $wtPath = $registeredWt ? $registeredWt.Path : ($Worktree ? $null : $ctx.WorktreePath)
+
+    if (-not $registeredWt) {
+        $orphanPath = if ($wtPath -and (Test-Path -LiteralPath $wtPath)) {
+            $wtPath
+        } elseif ($expectedWtPath -and (Test-Path -LiteralPath $expectedWtPath)) {
+            $expectedWtPath
+        } else {
+            $null
+        }
+        if ($orphanPath) {
+            throw [EdtGitException]::new("Каталог '$orphanPath' существует на диске, но не зарегистрирован в git worktree list для '$($ctx.CloneDir)'. Удаление отменено.", 1, 'worktree list', $orphanPath)
+        }
+    }
+
+    $wtExists = [bool]($wtPath -and (Test-Path -LiteralPath $wtPath))
 
     Write-Host "==> Очистка worktree: $($ctx.ProjectName)/$targetName" -ForegroundColor Green
     Write-Host "    WS:       $wsDir" -ForegroundColor Cyan
     Write-Host "    Worktree: $($wtPath ? $wtPath : '<не найден>')" -ForegroundColor Cyan
 
-    $dirtyCount = 0
-    if ($wtPath -and (Test-Path -LiteralPath $wtPath)) {
-        $dirty = @(Invoke-EdtWtGit -C $wtPath status --porcelain 2>$null)
-        if ($LASTEXITCODE -eq 0) {
-            $dirtyCount = $dirty.Count
+    $dirtyFiles = @()
+    $unreachableCommits = @()
+    if ($registeredWt -and $wtExists) {
+        $statusRaw = @(Invoke-EdtWtGit -C $wtPath status --porcelain --untracked-files=all 2>&1)
+        $statusCode = $LASTEXITCODE
+        if ($statusCode -ne 0) {
+            $statusText = ($statusRaw | ForEach-Object { "$_" }) -join '; '
+            throw [EdtGitException]::new("Не удалось проверить состояние worktree '$wtPath' (git status завершился с кодом $statusCode): $statusText. Удаление отменено.", $statusCode, 'status --porcelain --untracked-files=all', $statusText)
         }
+        $dirtyFiles = @($statusRaw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] -and -not [string]::IsNullOrWhiteSpace("$_") } | ForEach-Object { "$_" })
+
+        $revRaw = @(Invoke-EdtWtGit -C $wtPath rev-list HEAD --not --branches --remotes 2>&1)
+        $revCode = $LASTEXITCODE
+        if ($revCode -ne 0) {
+            $revText = ($revRaw | ForEach-Object { "$_" }) -join '; '
+            throw [EdtGitException]::new("Не удалось проверить недостижимые коммиты в worktree '$wtPath' (git rev-list завершился с кодом $revCode): $revText. Удаление отменено.", $revCode, 'rev-list HEAD --not --branches --remotes', $revText)
+        }
+        $unreachableCommits = @($revRaw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] -and -not [string]::IsNullOrWhiteSpace("$_") } | ForEach-Object { "$_".Trim() })
     }
 
-    if ($dirtyCount -gt 0 -and -not $DiscardChanges) {
+    if (($dirtyFiles.Count -gt 0 -or $unreachableCommits.Count -gt 0) -and -not $DiscardChanges) {
+        $reasons = [System.Collections.Generic.List[string]]::new()
+        if ($dirtyFiles.Count -gt 0) {
+            $preview = @($dirtyFiles | Select-Object -First 20) -join ', '
+            if ($dirtyFiles.Count -gt 20) { $preview += " ... и ещё $($dirtyFiles.Count - 20)" }
+            $reasons.Add("незакоммиченные изменения ($($dirtyFiles.Count)): $preview")
+        }
+        if ($unreachableCommits.Count -gt 0) {
+            $commitPreview = @($unreachableCommits | Select-Object -First 10) -join ', '
+            if ($unreachableCommits.Count -gt 10) { $commitPreview += " ... и ещё $($unreachableCommits.Count - 10)" }
+            $reasons.Add("недостижимые коммиты на detached HEAD ($($unreachableCommits.Count)): $commitPreview")
+        }
+        $reasonText = $reasons -join '; '
         if ($isDryRun) {
-            Write-Host "    [dry-run] Обнаружены незакоммиченные изменения ($dirtyCount файлов). Для удаления потребуется -DiscardChanges." -ForegroundColor Yellow
+            Write-Host "    [dry-run] Обнаружены $reasonText. Для удаления потребуется -DiscardChanges." -ForegroundColor Yellow
             return
         }
-        throw "В worktree '$wtPath' есть незакоммиченные изменения ($dirtyCount файлов). Сохраните их или повторите с флагом -DiscardChanges."
+        throw [EdtGitException]::new("В worktree '$wtPath' обнаружены $reasonText. Сохраните их или повторите с флагом -DiscardChanges.", 1, 'status/rev-list', $reasonText)
     }
 
     $target = "$($ctx.ProjectName)/$targetName"
@@ -488,8 +553,8 @@ function Invoke-EdtWorktreeClean {
         return
     }
 
-    $confirmPrompt = if ($dirtyCount -gt 0) {
-        "Удалить рабочую область и worktree '$target' ВМЕСТЕ с незакоммиченными изменениями ($dirtyCount файлов)?"
+    $confirmPrompt = if ($dirtyFiles.Count -gt 0 -or $unreachableCommits.Count -gt 0) {
+        "Удалить рабочую область и worktree '$target' ВМЕСТЕ с несохранёнными изменениями/коммитами?"
     } else {
         "Удалить рабочую область и git worktree '$target'?"
     }
@@ -511,16 +576,7 @@ function Invoke-EdtWorktreeClean {
         Set-Location -LiteralPath $projectWsRoot
     }
 
-    if (Test-Path -LiteralPath $wsDir) {
-        Stop-EdtWtProcesses -WorkspaceDir $wsDir | Out-Null
-        Write-Host '    Удаление рабочей области...' -ForegroundColor Cyan
-        Remove-Item -LiteralPath $wsDir -Recurse -Force
-        Write-Host '    ✓ Рабочая область удалена.' -ForegroundColor Green
-    } else {
-        Write-Host '    Рабочая область отсутствует — пропуск.' -ForegroundColor Gray
-    }
-
-    if ($wtPath -and (Test-Path -LiteralPath $wtPath)) {
+    if ($registeredWt -and $wtExists) {
         Write-Host '    Удаление git worktree...' -ForegroundColor Cyan
         $removeArgs = @('-C', $ctx.CloneDir, 'worktree', 'remove')
         if ($DiscardChanges) { $removeArgs += '--force' }
@@ -531,6 +587,24 @@ function Invoke-EdtWorktreeClean {
     } else {
         Write-Host '    Каталог git worktree не найден — выполняется только prune.' -ForegroundColor Gray
         Invoke-EdtWtGit -C $ctx.CloneDir worktree prune 2>&1 | Out-Null
+    }
+
+    if (Test-Path -LiteralPath $wsDir) {
+        $closed = Confirm-EdtWtCloseProcess `
+            -WorkspaceDir $wsDir `
+            -GetProcesses { Get-EdtWtWorkspaceProcesses -WorkspaceDir $wsDir } `
+            -StopProcesses { $null = Stop-EdtWtProcesses -WorkspaceDir $wsDir } `
+            -Reason 'для удаления рабочей области' `
+            -Yes:$Yes
+        if (-not $closed) {
+            Write-Host 'Отменено.' -ForegroundColor Yellow
+            return
+        }
+        Write-Host '    Удаление рабочей области...' -ForegroundColor Cyan
+        Remove-Item -LiteralPath $wsDir -Recurse -Force
+        Write-Host '    ✓ Рабочая область удалена.' -ForegroundColor Green
+    } else {
+        Write-Host '    Рабочая область отсутствует — пропуск.' -ForegroundColor Gray
     }
 
     Write-Host "✓ Очистка завершена: $target" -ForegroundColor Green

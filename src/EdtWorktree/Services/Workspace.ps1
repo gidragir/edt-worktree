@@ -436,9 +436,26 @@ function Initialize-EdtWtWorkspace {
         $script:EdtWtSourceTimesName
         $script:EdtWtValidationReportName
     )
-    $rc = Invoke-EdtWtRobocopy -Source $Context.ReferenceDir -Destination $Context.WorkspaceDir -ExcludeFiles $excludeFiles
-    if ($rc -ge 8) {
-        throw "robocopy завершился с ошибкой (ExitCode $rc). Убедитесь, что эталон не занят работающим EDT."
+    $tmpDir = "$($Context.WorkspaceDir).cloning"
+    if (Test-Path -LiteralPath $tmpDir) {
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force
+    }
+
+    $rc = 0
+    try {
+        $rc = Invoke-EdtWtRobocopy -Source $Context.ReferenceDir -Destination $tmpDir -ExcludeFiles $excludeFiles
+        if ($rc -ge 8) {
+            throw "robocopy завершился с ошибкой (ExitCode $rc). Убедитесь, что эталон не занят работающим EDT."
+        }
+        if (-not (Test-Path -LiteralPath $tmpDir)) {
+            throw "robocopy не создал временный каталог клонирования: $tmpDir"
+        }
+        Rename-Item -LiteralPath $tmpDir -NewName (Split-Path -Leaf $Context.WorkspaceDir) -Force
+    } catch {
+        if (Test-Path -LiteralPath $tmpDir) {
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        throw
     }
     Write-Host "    ✓ Клонирование завершено (robocopy rc=$rc)." -ForegroundColor Green
 
@@ -520,14 +537,16 @@ function Invoke-EdtWtSafeWarmup {
     <#
       Пересборка эталона без окна простоя: новый эталон собирается рядом
       (<эталон>.building), а действующий остаётся на месте до успеха сборки.
-      Сериализуется файловым замком (.edtwt-warmup.lock). При сбое журналы EDT
+      Сериализуется файловым замком (.edtwt-warmup.lock), если не передан -SkipLock
+      (когда вызывающий уже держит замок на уровне операции). При сбое журналы EDT
       и дампы JVM сохраняются в <эталон>.failed, после чего каталог сборки удаляется.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '')]
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][EdtContext]$Context,
-        [Parameter(Mandatory)][scriptblock]$Build
+        [Parameter(Mandatory)][scriptblock]$Build,
+        [switch]$SkipLock
     )
 
     $ref = $Context.ReferenceDir
@@ -537,7 +556,10 @@ function Invoke-EdtWtSafeWarmup {
     $failedDir = "$ref$($script:EdtWtReferenceFailedSuffix)"
     $lockPath = Join-Path $wsRoot $script:EdtWtWarmupLockName
 
-    $lock = Enter-EdtWtFileLock -Path $lockPath -Description "прогрев эталона $($Context.ProjectName)"
+    $lock = $null
+    if (-not $SkipLock) {
+        $lock = Enter-EdtWtFileLock -Path $lockPath -Description "прогрев эталона $($Context.ProjectName)"
+    }
     try {
         foreach ($stale in $building, $backup) {
             if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale -Recurse -Force }
@@ -578,6 +600,8 @@ function Invoke-EdtWtSafeWarmup {
         Repair-EdtWtWorkspaceLocations -WorkspaceDir $ref -WorktreePath $Context.CloneDir -ReferenceWsDir $building | Out-Null
         if ($moved) { Remove-Item -LiteralPath $backup -Recurse -Force }
     } finally {
-        Exit-EdtWtFileLock -Handle $lock -Path $lockPath
+        if (-not $SkipLock -and $null -ne $lock) {
+            Exit-EdtWtFileLock -Handle $lock -Path $lockPath
+        }
     }
 }

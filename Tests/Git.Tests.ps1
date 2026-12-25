@@ -69,3 +69,33 @@ Describe 'Invoke-EdtWtGit и кодировка вывода Git' {
         $LASTEXITCODE | Should -Be 1
     }
 }
+
+Describe 'Invoke-EdtWtRobocopy и ограничение повторов (B15)' {
+    It 'передаёт в robocopy ограниченные /R:2 и /W:1 по умолчанию' {
+        $captured = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName EdtWorktree -CommandName robocopy -MockWith {
+            foreach ($a in $args) { $captured.Add([string]$a) }
+            $global:LASTEXITCODE = 1
+        }
+        $rc = InModuleScope EdtWorktree {
+            Invoke-EdtWtRobocopy -Source 'C:\src' -Destination 'C:\dst'
+        }
+        $rc | Should -Be 1
+        $captured | Should -Contain '/R:2'
+        $captured | Should -Contain '/W:1'
+    }
+
+    It 'уважает явно заданные -RetryCount и -RetryWaitSec' {
+        $captured = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName EdtWorktree -CommandName robocopy -MockWith {
+            foreach ($a in $args) { $captured.Add([string]$a) }
+            $global:LASTEXITCODE = 0
+        }
+        $rc = InModuleScope EdtWorktree {
+            Invoke-EdtWtRobocopy -Source 'C:\src' -Destination 'C:\dst' -RetryCount 3 -RetryWaitSec 2
+        }
+        $rc | Should -Be 0
+        $captured | Should -Contain '/R:3'
+        $captured | Should -Contain '/W:2'
+    }
+}

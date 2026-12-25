@@ -71,7 +71,7 @@ function Resolve-EdtWtExtensionRef {
 function Get-EdtWtWorkspaceTitle {
     <#
       Формирует заголовок рабочей области для EDT по шаблону:
-      <проект>-<тикет без указания feature>.
+      <проект>-<тикет без настроенного git.branch_prefix>.
       Для эталона используется <проект>-<ref_branch>.
     #>
     [CmdletBinding()]
@@ -97,7 +97,20 @@ function Get-EdtWtWorkspaceTitle {
         $Context.WorktreeName ?? ''
     }
 
-    $ticket = ($raw -replace '(?i)^feature[/\-_]?', '').Replace('/', '-').Trim('-')
+    $prefix = ($null -ne $Context.Config -and $null -ne $Context.Config.git -and $null -ne $Context.Config.git.branch_prefix) ?
+        [string]$Context.Config.git.branch_prefix : 'feature/'
+
+    $ticketRaw = $raw
+    if (-not $isRef -and $prefix) {
+        $trimmedPrefix = $prefix.TrimEnd('/', '-', '_')
+        if ($trimmedPrefix) {
+            $hasTrailingSep = ($trimmedPrefix.Length -lt $prefix.Length)
+            $pattern = ($trimmedPrefix -split '[/\-_]' | ForEach-Object { [regex]::Escape($_) }) -join '[/\-_]'
+            $regex = $hasTrailingSep ? "(?i)^${pattern}[/\-_]" : "(?i)^${pattern}"
+            $ticketRaw = $raw -replace $regex, ''
+        }
+    }
+    $ticket = $ticketRaw.Replace('/', '-').Trim('-')
 
     if (-not $ticket) { return $project }
     if (-not $project) { return $ticket }
@@ -199,7 +212,18 @@ function New-EdtWtWorktree {
     }
 
     Write-Host "==> Worktree ветки: $Branch" -ForegroundColor Cyan
-    Invoke-EdtWtGit -C $repo fetch $remote 2>&1 | Out-Null
+    $fetchOut = Invoke-EdtWtGit -C $repo fetch $remote 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $baseRef = $Base ? $Base : "$remote/$($projDef.ref_branch)"
+        $commitInfo = (Invoke-EdtWtGit -C $repo log -1 '--format=%h %cs' $baseRef 2>$null | Select-Object -First 1)
+        if ($LASTEXITCODE -ne 0 -or -not $commitInfo) {
+            $commitInfo = (Invoke-EdtWtGit -C $repo log -1 '--format=%h %cs' HEAD 2>$null | Select-Object -First 1)
+        }
+        $detail = $commitInfo ? " (локальная база: $commitInfo)" : ''
+        $fetchMsg = (($fetchOut | Out-String).Trim() -split '\r?\n' | Select-Object -First 1)
+        $fetchSuffix = $fetchMsg ? " $fetchMsg" : ''
+        Write-Warning "Не удалось обновить '$remote' (офлайн?)$detail. Продолжаем по локальным данным.$fetchSuffix"
+    }
     Invoke-EdtWtGit -C $repo worktree prune 2>&1 | Out-Null
 
     $existing = Get-EdtWtWorktreePathForBranch -RepoPath $repo -Branch $Branch

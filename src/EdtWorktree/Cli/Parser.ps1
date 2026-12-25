@@ -190,6 +190,8 @@ function Resolve-EdtWtWrapperArgs {
     <#
       Определяет базовый контекст запуска для обёртки bin/edt.ps1 без
       дублирования списка подкоманд (использует Get-EdtWtCommandTable).
+      Также переносит ведущий глобальный флаг --json / -Json после команды,
+      если выбранная команда поддерживает JSON (SupportsJson = $true).
     #>
     [CmdletBinding()]
     [OutputType([PSCustomObject])]
@@ -200,9 +202,44 @@ function Resolve-EdtWtWrapperArgs {
 
     $cmd = $Command ? $Command : 'help'
     $allTokens = [string[]]@(@($cmd) + @($Arguments | Where-Object { $null -ne $_ -and $_ -ne '' }))
-    $resolved = Resolve-EdtWtCommandDef -Tokens $allTokens
 
-    $isJson = $false
+    # Поддержка --json / -Json перед именем команды (например: edt --json status demo).
+    $leadingJson = [System.Collections.Generic.List[string]]::new()
+    $startIdx = 0
+    while ($startIdx -lt $allTokens.Count) {
+        $tok = $allTokens[$startIdx]
+        if ($tok -eq '--' -or -not $tok.StartsWith('-')) { break }
+        $norm = ConvertTo-EdtWtNormalizedFlag -Name (($tok -split '=', 2)[0])
+        if ($norm -ne 'json' -or $tok.Contains('=')) { break }
+        $leadingJson.Add($tok)
+        $startIdx++
+    }
+
+    $invokeTokens = $allTokens
+    $resolved = $null
+    $hoistedJson = $false
+    if ($leadingJson.Count -gt 0 -and $startIdx -lt $allTokens.Count) {
+        $tail = [string[]]@($allTokens[$startIdx..($allTokens.Count - 1)])
+        $candidate = Resolve-EdtWtCommandDef -Tokens $tail
+        if ($null -ne $candidate -and $candidate.Command.SupportsJson) {
+            $resolved = $candidate
+            $hoistedJson = $true
+            $insertAt = $tail.Count
+            $ddIdx = [Array]::IndexOf($tail, '--')
+            if ($ddIdx -ge 0) { $insertAt = $ddIdx }
+            $rebuilt = [System.Collections.Generic.List[string]]::new()
+            for ($i = 0; $i -lt $insertAt; $i++) { $rebuilt.Add($tail[$i]) }
+            foreach ($jf in $leadingJson) { $rebuilt.Add($jf) }
+            for ($i = $insertAt; $i -lt $tail.Count; $i++) { $rebuilt.Add($tail[$i]) }
+            $invokeTokens = [string[]]@($rebuilt.ToArray())
+        }
+    }
+
+    if ($null -eq $resolved) {
+        $resolved = Resolve-EdtWtCommandDef -Tokens $allTokens
+    }
+
+    $isJson = $hoistedJson
     $isHelp = $false
     if ($null -ne $resolved -and -not $resolved.Command.Passthrough) {
         foreach ($tok in $resolved.Remaining) {
@@ -216,11 +253,16 @@ function Resolve-EdtWtWrapperArgs {
         $isHelp = $true
     }
 
+    $invokeCommand = $invokeTokens.Count -gt 0 ? $invokeTokens[0] : 'help'
+    $invokeArgs = $invokeTokens.Count -gt 1 ? [string[]]@($invokeTokens[1..($invokeTokens.Count - 1)]) : [string[]]@()
+
     return [PSCustomObject]@{
-        Command     = $resolved ? $resolved.Command.Name : $cmd
-        IsPassthrough = $null -ne $resolved -and $resolved.Command.Passthrough
-        IsJson      = $isJson
-        IsHelp      = $isHelp
-        Tokens      = $allTokens
+        Command         = $resolved ? $resolved.Command.Name : $cmd
+        IsPassthrough   = $null -ne $resolved -and $resolved.Command.Passthrough
+        IsJson          = $isJson
+        IsHelp          = $isHelp
+        Tokens          = $allTokens
+        InvokeCommand   = $invokeCommand
+        InvokeArguments = $invokeArgs
     }
 }

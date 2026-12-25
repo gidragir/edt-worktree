@@ -379,12 +379,12 @@ function Update-EdtWtBranch {
         [Parameter(Mandatory)][string]$Remote
     )
 
-    $dirty = @(Invoke-EdtWtGit -C $WorktreePath status --porcelain 2>$null)
+    $dirty = @(Invoke-EdtWtGitChecked -C $WorktreePath status --porcelain)
     if ($dirty.Count -gt 0) {
         return [PSCustomObject]@{ Success = $false; Message = "в каталоге ветки есть незакоммиченные изменения ($($dirty.Count) файлов)" }
     }
 
-    $current = (@(Invoke-EdtWtGit -C $WorktreePath rev-parse --abbrev-ref HEAD 2>$null) -join '').Trim()
+    $current = (@(Invoke-EdtWtGitChecked -C $WorktreePath rev-parse --abbrev-ref HEAD) -join '').Trim()
     if ($current -ne $Branch) {
         return [PSCustomObject]@{ Success = $false; Message = "в каталоге ветки checkout на '$current', ожидалась '$Branch'" }
     }
@@ -394,7 +394,17 @@ function Update-EdtWtBranch {
         return [PSCustomObject]@{ Success = $false; Message = "git fetch не удался: $fetch" }
     }
 
-    $behind = (@(Invoke-EdtWtGit -C $WorktreePath rev-list --count "HEAD..$Remote/$Branch" 2>$null) -join '').Trim()
+    $null = Invoke-EdtWtGit -C $WorktreePath show-ref --verify --quiet "refs/remotes/$Remote/$Branch"
+    if ($LASTEXITCODE -ne 0) {
+        throw [EdtGitException]::new(
+            "Ветка '$Remote/$Branch' не найдена в репозитории '$WorktreePath'.",
+            $LASTEXITCODE,
+            "show-ref --verify --quiet refs/remotes/$Remote/$Branch",
+            ''
+        )
+    }
+
+    $behind = (@(Invoke-EdtWtGitChecked -C $WorktreePath rev-list --count "HEAD..$Remote/$Branch") -join '').Trim()
     if (-not $behind) { $behind = '0' }
     if ($behind -eq '0') {
         return [PSCustomObject]@{ Success = $true; Message = 'ветка уже актуальна' }

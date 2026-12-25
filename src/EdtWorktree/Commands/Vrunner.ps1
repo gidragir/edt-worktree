@@ -70,7 +70,7 @@ function Resolve-EdtWtVrunnerPlan {
     $wanted = [ordered]@{
         VRUNNER_EDT_WORKSPACE = $Context.WorkspaceDir
         VRUNNER_EDT_PATH      = $cliPath
-        VRUNNER_EDT_VMARGS    = "-Xmx$($jvm.MaxHeapGb)g"
+        VRUNNER_EDT_VMARGS    = $jvm.MaxHeapArg ? $jvm.MaxHeapArg : "-Xmx$($jvm.MaxHeapGb)g"
         VRUNNER_EDT_TIMEOUT   = [string]$timeoutSec
     }
     $envVars = [ordered]@{}

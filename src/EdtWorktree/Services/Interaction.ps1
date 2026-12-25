@@ -62,6 +62,59 @@ function Confirm-EdtWtAction {
     return (($answer ?? '').Trim().ToLowerInvariant() -in @('y', 'yes', 'д', 'да'))
 }
 
+function Confirm-EdtWtCloseProcess {
+    <#
+      Единый помощник закрытия процессов EDT на рабочей области (слой Interaction;
+      зависимость от Edt.ps1 передаётся через scriptblock для соблюдения DAG).
+      При -DryRun лишь сообщает о процессах и возвращает $true. В неинтерактивном
+      режиме без -Yes бросает исключение. После остановки ждёт исчезновения
+      процессов с таймаутом и бросает [EdtProcessException], если они не завершились.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)][string]$WorkspaceDir,
+        [Parameter(Mandatory)][scriptblock]$GetProcesses,
+        [Parameter(Mandatory)][scriptblock]$StopProcesses,
+        [Parameter(Mandatory)][string]$Reason,
+        [switch]$Yes,
+        [switch]$DryRun,
+        [ValidateRange(1, 300)][int]$TimeoutSec = 10,
+        [ValidateRange(50, 5000)][int]$PollIntervalMs = 250
+    )
+
+    $running = @(& $GetProcesses | Where-Object { $null -ne $_ })
+    if ($running.Count -eq 0) {
+        return $true
+    }
+
+    $pids = ($running | ForEach-Object { $_.ProcessId }) -join ', '
+    if ($DryRun) {
+        Write-Host "    [dry-run] Будет запрошено закрытие EDT (PID: $pids) на $WorkspaceDir." -ForegroundColor Yellow
+        return $true
+    }
+
+    $closePrompt = "Закрыть работающий EDT (PID: $pids) на '$WorkspaceDir' ${Reason}? Несохранённые изменения будут потеряны."
+    if (-not (Confirm-EdtWtAction -Prompt $closePrompt -Yes:$Yes)) {
+        return $false
+    }
+
+    $null = & $StopProcesses
+
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $remaining = @(& $GetProcesses | Where-Object { $null -ne $_ })
+        if ($remaining.Count -eq 0) {
+            return $true
+        }
+        if ($sw.Elapsed.TotalSeconds -ge $TimeoutSec) {
+            $remPids = ($remaining | ForEach-Object { $_.ProcessId }) -join ', '
+            throw [EdtProcessException]::new("Процессы EDT (PID: $remPids) на '$WorkspaceDir' не завершились за $TimeoutSec с.", '1cedt.exe', -1)
+        }
+        Start-Sleep -Milliseconds $PollIntervalMs
+    }
+}
+
 function Write-EdtWtNumberedList {
     <#
       Печатает нумерованный список найденных проектов; отмеченные помечаются [x].

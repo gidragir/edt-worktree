@@ -8,15 +8,8 @@
     Не дублирует списки подкоманд. Коды возврата определяются типом исключения:
     0 - успех, 1 - ошибка выполнения (или ошибки в отчёте doctor), 2 - ошибка вызова ([EdtUsageException]).
 #>
-[CmdletBinding()]
-param(
-    [Parameter(Position = 0)]
-    [string]$Command = 'help',
-
-    [Parameter(ValueFromRemainingArguments = $true)]
-    [string[]]$Arguments
-)
-
+# Намеренно без [CmdletBinding()] и param(): все аргументы (-Json, --json, -h,
+# неизвестные ключи) приходят в $args без вмешательства биндера PowerShell.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -42,25 +35,39 @@ try {
         $foundModule = Get-Module -ListAvailable -Name EdtWorktree | Select-Object -First 1
         if (-not $foundModule) {
             [Console]::Error.WriteLine('Модуль EdtWorktree не найден рядом с bin/ и в PSModulePath.')
-            exit $EXIT_USAGE
+            exit $EXIT_FAILURE
         }
         Import-Module $foundModule -Force -DisableNameChecking
     }
 } catch {
     [Console]::Error.WriteLine("Не удалось загрузить модуль EdtWorktree: $($_.Exception.Message)")
-    exit $EXIT_USAGE
+    exit $EXIT_FAILURE
 }
 
 try {
-    $params = @{ Command = $Command }
-    if ($Arguments) { $params['Arguments'] = $Arguments }
+    $rawTokens = [string[]]@($args | ForEach-Object { [string]$_ })
+    if ($rawTokens.Count -eq 0) {
+        $rawTokens = [string[]]@('help')
+    }
+    $effectiveCommand = $rawTokens[0]
+    [string[]]$effectiveArgs = if ($rawTokens.Count -gt 1) {
+        [string[]]@($rawTokens[1..($rawTokens.Count - 1)])
+    } else {
+        [string[]]@()
+    }
 
-    $isDoctor = $Command -ieq 'doctor'
-    $isVr = $Command -ieq 'vr'
-    $isJsonFlag = [bool](& (Get-Module EdtWorktree) {
+    $wrapper = & (Get-Module EdtWorktree) {
         param($c, $a)
-        (Resolve-EdtWtWrapperArgs -Command $c -Arguments $a).IsJson
-    } $Command @($Arguments ?? @()))
+        Resolve-EdtWtWrapperArgs -Command $c -Arguments $a
+    } $effectiveCommand $effectiveArgs
+
+    $params = @{ Command = $wrapper.InvokeCommand }
+    $invokeArgs = [string[]]@($wrapper.InvokeArguments | Where-Object { $null -ne $_ -and $_ -ne '' })
+    if ($invokeArgs.Count -gt 0) { $params['Arguments'] = $invokeArgs }
+
+    $isDoctor = $wrapper.Command -ieq 'doctor'
+    $isVr = [bool]$wrapper.IsPassthrough
+    $isJsonFlag = [bool]$wrapper.IsJson
 
     if ($isDoctor) {
         $output = @(Invoke-EdtCommand @params)
@@ -96,7 +103,15 @@ try {
     exit $EXIT_OK
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
-    if ($_.Exception.GetType().Name -eq 'EdtUsageException') {
+    $mod = Get-Module EdtWorktree
+    $isUsage = $false
+    if ($null -ne $mod) {
+        $isUsage = [bool](& $mod {
+                param($ex)
+                $ex -is [EdtUsageException]
+            } $_.Exception)
+    }
+    if ($isUsage) {
         exit $EXIT_USAGE
     }
     exit $EXIT_FAILURE

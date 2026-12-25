@@ -99,6 +99,7 @@
 
         'open' {
             $params = $common.Clone()
+            if ($flags['Yes']) { $params['Yes'] = $true }
             $params['NoGui'] = [bool]$flags['NoGui']
             $params['Refresh'] = [bool]$flags['Refresh']
             if ($flags.ContainsKey('McpPort')) { $params['McpPort'] = $flags['McpPort'] }
@@ -115,6 +116,7 @@
 
         'new' {
             $params = $common.Clone()
+            if ($flags['Yes']) { $params['Yes'] = $true }
             Confirm-EdtWtProjectKnown -Name ($positional.Count -ge 2 ? $positional[0] : $null) -Params $common
             $target = Resolve-EdtWtTarget -Positional $positional -Command 'new'
             $params['Project'] = $target.ProjectName
@@ -140,6 +142,7 @@
 
         'add' {
             $params = $common.Clone()
+            if ($flags['Yes']) { $params['Yes'] = $true }
             $params['NoGui'] = [bool]$flags['NoGui']
 
             $target = Resolve-EdtWtTarget -Positional $positional -Command 'add'
@@ -153,6 +156,7 @@
 
         'remove' {
             $params = $common.Clone()
+            if ($flags['Yes']) { $params['Yes'] = $true }
             if ($flags['DiscardChanges']) { $params['DiscardChanges'] = $true }
             $target = Resolve-EdtWtTarget -Positional $positional -Command 'remove'
             if ($target.Branch) { $params['Worktree'] = $target.Branch }

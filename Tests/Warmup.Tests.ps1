@@ -544,3 +544,193 @@ Describe 'Test-EdtWtReferenceFreshness' -Tag 'Slow' {
         @($out | Where-Object { $_ -is [int] }).Count | Should -Be 0
     }
 }
+
+Describe 'Прогрев: ошибки git, непрерывный замок и атомарное клонирование (B4, B8, B14)' {
+    BeforeEach {
+        if (Test-Path -LiteralPath (Join-Path $script:Wss 'p')) {
+            Remove-Item -LiteralPath (Join-Path $script:Wss 'p') -Recurse -Force
+        }
+        Mock -ModuleName EdtWorktree -CommandName Get-EdtWtWorkspaceProcesses -MockWith { @() }
+        Mock -ModuleName EdtWorktree -CommandName Stop-EdtWtProcesses -MockWith { 0 }
+        Mock -ModuleName EdtWorktree -CommandName Invoke-EdtWtCli -MockWith {
+            New-Item -ItemType Directory -Force -Path $WorkspaceDir | Out-Null
+            foreach ($n in @('cf', 'cfe_a')) {
+                $v = Join-Path $WorkspaceDir ".metadata\.plugins\com._1c.g5.v8.dt.validation\project\$n"
+                New-Item -ItemType Directory -Force -Path (Join-Path $v 'index'), (Join-Path $v 'cache') | Out-Null
+                Set-Content -LiteralPath (Join-Path $v 'index\segments_1') -Value 'x'
+                Set-Content -LiteralPath (Join-Path $v 'cache\object_checkid_cache') -Value 'x'
+            }
+        }
+    }
+
+    It 'B4: отсутствие remote/ref_branch бросает EdtGitException и не пересобирает эталон' {
+        New-Item -ItemType Directory -Force -Path $script:RefDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:RefDir 'marker.txt') -Value 'old'
+        Mock -ModuleName EdtWorktree -CommandName Invoke-EdtWtGit -MockWith {
+            if ($args -contains 'show-ref' -and ($args -join ' ') -match 'refs/remotes/origin/develop') {
+                $global:LASTEXITCODE = 1
+                return @()
+            }
+            & git -c core.quotepath=false @args
+        }
+        $caught = InModuleScope EdtWorktree {
+            try {
+                Invoke-EdtWorktreeWarmup -ProjectName 'p' -Confirm:$false 6>&1 | Out-Null
+                return 'NO_THROW'
+            } catch {
+                return $_.Exception.GetType().Name
+            }
+        }
+        $caught | Should -Be 'EdtGitException'
+        Should -Invoke Invoke-EdtWtCli -ModuleName EdtWorktree -Times 0 -Exactly
+        Test-Path -LiteralPath (Join-Path $script:RefDir 'marker.txt') | Should -BeTrue
+    }
+
+    It 'B8: вторая конкурентная сборка сразу получает EdtLockException без обновления клона и сборки' {
+        $lockPath = Join-Path (Split-Path -Parent $script:RefDir) '.edtwt-warmup.lock'
+        $held = InModuleScope EdtWorktree -Parameters @{ lp = $lockPath } {
+            param($lp) Enter-EdtWtFileLock -Path $lp -Description 'other'
+        }
+        Mock -ModuleName EdtWorktree -CommandName Update-EdtWtBranch -MockWith {
+            [PSCustomObject]@{ Success = $true; Message = 'ok' }
+        }
+        try {
+            $caught = InModuleScope EdtWorktree {
+                try {
+                    Invoke-EdtWorktreeWarmup -ProjectName 'p' -Confirm:$false 6>&1 | Out-Null
+                    return 'NO_THROW'
+                } catch {
+                    return $_.Exception.GetType().Name
+                }
+            }
+            $caught | Should -Be 'EdtLockException'
+            Should -Invoke Update-EdtWtBranch -ModuleName EdtWorktree -Times 0 -Exactly
+            Should -Invoke Invoke-EdtWtCli -ModuleName EdtWorktree -Times 0 -Exactly
+        } finally {
+            InModuleScope EdtWorktree -Parameters @{ h = $held; lp = $lockPath } {
+                param($h, $lp) Exit-EdtWtFileLock -Handle $h -Path $lp
+            }
+        }
+    }
+
+    It 'B8: замок берётся один раз и держится непрерывно через Update-EdtWtBranch и Invoke-EdtWtSafeWarmup' {
+        $lockPath = Join-Path (Split-Path -Parent $script:RefDir) '.edtwt-warmup.lock'
+        $script:LockHeldInGit = $false
+        $script:LockHeldInCli = $false
+        $script:EnterCount = 0
+        $script:ExitCount = 0
+
+        Mock -ModuleName EdtWorktree -CommandName Enter-EdtWtFileLock -MockWith {
+            $script:EnterCount++
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+            return [System.IO.File]::Open($Path, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        }
+        Mock -ModuleName EdtWorktree -CommandName Exit-EdtWtFileLock -MockWith {
+            $script:ExitCount++
+            if ($null -ne $Handle) { $Handle.Dispose() }
+            if ($Path -and [System.IO.File]::Exists($Path)) { [System.IO.File]::Delete($Path) }
+        }
+        Mock -ModuleName EdtWorktree -CommandName Update-EdtWtBranch -MockWith {
+            $script:LockHeldInGit = try {
+                $s = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+                $s.Dispose(); $false
+            } catch [System.IO.IOException] { $true }
+            [PSCustomObject]@{ Success = $true; Message = 'ok' }
+        }
+        Mock -ModuleName EdtWorktree -CommandName Invoke-EdtWtCli -MockWith {
+            $script:LockHeldInCli = try {
+                $s = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+                $s.Dispose(); $false
+            } catch [System.IO.IOException] { $true }
+            New-Item -ItemType Directory -Force -Path $WorkspaceDir | Out-Null
+            foreach ($n in @('cf', 'cfe_a')) {
+                $v = Join-Path $WorkspaceDir ".metadata\.plugins\com._1c.g5.v8.dt.validation\project\$n"
+                New-Item -ItemType Directory -Force -Path (Join-Path $v 'index'), (Join-Path $v 'cache') | Out-Null
+                Set-Content -LiteralPath (Join-Path $v 'index\segments_1') -Value 'x'
+                Set-Content -LiteralPath (Join-Path $v 'cache\object_checkid_cache') -Value 'x'
+            }
+        }
+
+        InModuleScope EdtWorktree { Invoke-EdtWorktreeWarmup -ProjectName 'p' -Confirm:$false 6>&1 | Out-Null }
+        $script:LockHeldInGit | Should -BeTrue
+        $script:LockHeldInCli | Should -BeTrue
+        $script:EnterCount | Should -Be 1
+        $script:ExitCount | Should -Be 1
+    }
+
+    It 'B8: Invoke-EdtWtSafeWarmup -SkipLock работает при уже захваченном замке' {
+        $ctx = InModuleScope EdtWorktree -Parameters @{ repo = $script:Repo } { param($repo) Get-EdtWtContext -Path $repo -ProjectName 'p' }
+        $lockPath = Join-Path (Split-Path -Parent $ctx.ReferenceDir) '.edtwt-warmup.lock'
+        $held = InModuleScope EdtWorktree -Parameters @{ lp = $lockPath } {
+            param($lp) Enter-EdtWtFileLock -Path $lp -Description 'caller'
+        }
+        try {
+            InModuleScope EdtWorktree -Parameters @{ c = $ctx } {
+                param($c)
+                Invoke-EdtWtSafeWarmup -Context $c -SkipLock -Build {
+                    param($dir)
+                    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+                    Set-Content -LiteralPath (Join-Path $dir 'ok.txt') -Value 'yes'
+                }
+            }
+            Test-Path -LiteralPath (Join-Path $ctx.ReferenceDir 'ok.txt') | Should -BeTrue
+            Test-Path -LiteralPath $lockPath | Should -BeTrue
+        } finally {
+            InModuleScope EdtWorktree -Parameters @{ h = $held; lp = $lockPath } {
+                param($h, $lp) Exit-EdtWtFileLock -Handle $h -Path $lp
+            }
+        }
+    }
+
+    It 'B14: Initialize-EdtWtWorkspace клонирует в .cloning, убирает старый остаток и переименовывает в целевой каталог' {
+        $ctx = InModuleScope EdtWorktree -Parameters @{ repo = $script:Repo } { param($repo) Get-EdtWtContext -Path $repo -ProjectName 'p' }
+        $wsTarget = Join-Path $script:Wss 'p\ws_atomic_ok'
+        $wsCloning = "$wsTarget.cloning"
+        $ctx.WorkspaceDir = $wsTarget
+        New-Item -ItemType Directory -Force -Path $ctx.ReferenceDir, $wsCloning | Out-Null
+        Set-Content -LiteralPath (Join-Path $ctx.ReferenceDir 'ref.txt') -Value 'fresh'
+        Set-Content -LiteralPath (Join-Path $wsCloning 'stale.txt') -Value 'old'
+
+        $script:SeenDest = ''
+        $script:StaleExistedDuringCopy = $true
+        Mock -ModuleName EdtWorktree -CommandName Invoke-EdtWtRobocopy -MockWith {
+            $script:SeenDest = $Destination
+            $script:StaleExistedDuringCopy = Test-Path -LiteralPath (Join-Path $Destination 'stale.txt')
+            New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+            Set-Content -LiteralPath (Join-Path $Destination 'ref.txt') -Value 'fresh'
+            return 1
+        }
+
+        $res = InModuleScope EdtWorktree -Parameters @{ c = $ctx } {
+            param($c) Initialize-EdtWtWorkspace -Context $c -Confirm:$false 6>$null
+        }
+        $res | Should -BeTrue
+        $script:SeenDest | Should -Be $wsCloning
+        $script:StaleExistedDuringCopy | Should -BeFalse
+        Test-Path -LiteralPath $wsCloning | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $wsTarget 'ref.txt') | Should -BeTrue
+    }
+
+    It 'B14: при ошибке robocopy временный .cloning удаляется, а целевой каталог не создаётся' {
+        $ctx = InModuleScope EdtWorktree -Parameters @{ repo = $script:Repo } { param($repo) Get-EdtWtContext -Path $repo -ProjectName 'p' }
+        $wsTarget = Join-Path $script:Wss 'p\ws_atomic_fail'
+        $wsCloning = "$wsTarget.cloning"
+        $ctx.WorkspaceDir = $wsTarget
+        New-Item -ItemType Directory -Force -Path $ctx.ReferenceDir | Out-Null
+
+        Mock -ModuleName EdtWorktree -CommandName Invoke-EdtWtRobocopy -MockWith {
+            New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+            Set-Content -LiteralPath (Join-Path $Destination 'partial.txt') -Value 'half'
+            return 16
+        }
+
+        {
+            InModuleScope EdtWorktree -Parameters @{ c = $ctx } {
+                param($c) Initialize-EdtWtWorkspace -Context $c -Confirm:$false 6>$null
+            }
+        } | Should -Throw '*robocopy*ExitCode 16*'
+
+        Test-Path -LiteralPath $wsCloning | Should -BeFalse
+        Test-Path -LiteralPath $wsTarget | Should -BeFalse
+    }
+}

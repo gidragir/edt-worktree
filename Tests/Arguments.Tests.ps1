@@ -220,4 +220,93 @@ Describe 'Resolve-EdtWtWrapperArgs' {
             $r6.IsHelp | Should -BeTrue
         }
     }
+
+    It 'переносит ведущий --json / -Json после команды для JSON-команд' {
+        InModuleScope EdtWorktree {
+            $cases = @(
+                @{ Cmd = '--json'; Args = @('status'); ExpectedCmd = 'status'; InvokeCmd = 'status'; InvokeArgs = @('--json') }
+                @{ Cmd = '-Json'; Args = @('status', 'demo'); ExpectedCmd = 'status'; InvokeCmd = 'status'; InvokeArgs = @('demo', '-Json') }
+                @{ Cmd = '--json'; Args = @('doctor'); ExpectedCmd = 'doctor'; InvokeCmd = 'doctor'; InvokeArgs = @('--json') }
+                @{ Cmd = '--json'; Args = @('project', 'list'); ExpectedCmd = 'project list'; InvokeCmd = 'project'; InvokeArgs = @('list', '--json') }
+                @{ Cmd = '--json'; Args = @('config'); ExpectedCmd = 'config'; InvokeCmd = 'config'; InvokeArgs = @('--json') }
+                @{ Cmd = '--json'; Args = @('mcp'); ExpectedCmd = 'mcp'; InvokeCmd = 'mcp'; InvokeArgs = @('--json') }
+            )
+            foreach ($c in $cases) {
+                $r = Resolve-EdtWtWrapperArgs -Command $c.Cmd -Arguments $c.Args
+                $r.Command | Should -Be $c.ExpectedCmd -Because "$($c.Cmd) $($c.Args -join ' ')"
+                $r.IsJson | Should -BeTrue -Because "$($c.Cmd) $($c.Args -join ' ')"
+                $r.InvokeCommand | Should -Be $c.InvokeCmd
+                $r.InvokeArguments | Should -Be $c.InvokeArgs
+            }
+        }
+    }
+
+    It 'не переносит ведущий --json для команд без поддержки JSON и без команды' {
+        InModuleScope EdtWorktree {
+            $r1 = Resolve-EdtWtWrapperArgs -Command '--json' -Arguments @('open', 'demo', 'T-1')
+            $r1.IsJson | Should -BeFalse
+            $r1.InvokeCommand | Should -Be '--json'
+
+            $r2 = Resolve-EdtWtWrapperArgs -Command '--json' -Arguments @('vr', 'run')
+            $r2.IsJson | Should -BeFalse
+            $r2.InvokeCommand | Should -Be '--json'
+
+            $r3 = Resolve-EdtWtWrapperArgs -Command '--json' -Arguments @()
+            $r3.IsJson | Should -BeFalse
+            $r3.InvokeCommand | Should -Be '--json'
+
+            $r4 = Resolve-EdtWtWrapperArgs -Command '--json=true' -Arguments @('status')
+            $r4.IsJson | Should -BeFalse
+            $r4.InvokeCommand | Should -Be '--json=true'
+        }
+    }
+
+    It 'status принимает --json до и после позиционного имени проекта' {
+        InModuleScope EdtWorktree {
+            $statusCmd = (Resolve-EdtWtCommandDef -Tokens @('status')).Command
+            $r1 = Split-EdtWtCommandArgs -CommandDef $statusCmd -Tokens @('--json', 'demo')
+            $r1.Json | Should -BeTrue
+            $r1.Positional | Should -Be @('demo')
+
+            $r2 = Split-EdtWtCommandArgs -CommandDef $statusCmd -Tokens @('demo', '--json')
+            $r2.Json | Should -BeTrue
+            $r2.Positional | Should -Be @('demo')
+        }
+    }
+}
+
+Describe 'Write-EdtWtUi и Write-EdtWtOutput (JSON-контракт)' {
+    It 'Write-EdtWtOutput возвращает ровно [] для пустых списочных команд в режиме -Json' {
+        InModuleScope EdtWorktree {
+            foreach ($cmd in @('status', 'mcp', 'mcp list', 'project', 'project list', 'doctor')) {
+                (Write-EdtWtOutput -Data @() -Json -CommandName $cmd) | Should -BeExactly '[]' -Because $cmd
+                (Write-EdtWtOutput -Data $null -Json -CommandName $cmd) | Should -BeExactly '[]' -Because "$cmd (null)"
+            }
+        }
+    }
+
+    It 'Write-EdtWtOutput сохраняет массив для одного элемента и сериализует enum как строки до глубины 6' {
+        InModuleScope EdtWorktree {
+            $item = [EdtDoctorItem]::new()
+            $item.Name = 'check'
+            $item.Status = [EdtDoctorStatus]::Fail
+            $item.Detail = 'broken'
+            $json = Write-EdtWtOutput -Data @($item) -Json -CommandName 'doctor'
+            $parsed = ConvertFrom-Json -InputObject $json -NoEnumerate
+            $parsed.Count | Should -Be 1
+            $parsed[0].Status | Should -BeExactly 'Fail'
+
+            $deep = @{ a = @{ b = @{ c = @{ d = @{ e = 'leaf' } } } } }
+            $deepJson = Write-EdtWtOutput -Data $deep -Json -CommandName 'config'
+            $deepParsed = ConvertFrom-Json -InputObject $deepJson
+            $deepParsed.a.b.c.d.e | Should -BeExactly 'leaf'
+        }
+    }
+
+    It 'Write-EdtWtUi не пишет в stdout в режиме -Json' {
+        InModuleScope EdtWorktree {
+            $out = @(Write-EdtWtUi -Message 'progress' -Json)
+            $out.Count | Should -Be 0
+        }
+    }
 }
