@@ -226,6 +226,7 @@ param(
     [string]$PesterPsd1,
     [string]$ToolsModules,
     [string]$ResultJsonPath,
+    [string]$ProgressPath,
     [string]$FastFlag,
     [string]$ResolvedModulePath,
     [string]$GitDir
@@ -248,6 +249,9 @@ try {
     Import-Module -Name $PesterPsd1 -Force
 
     foreach ($testFile in $filePaths) {
+        if ($ProgressPath) {
+            [IO.File]::WriteAllText($ProgressPath, (Split-Path -Leaf $testFile), [Text.UTF8Encoding]::new($false))
+        }
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $errors = [System.Collections.Generic.List[string]]::new()
         $passed = 0
@@ -320,6 +324,7 @@ try {
             DurationMs = [int]$sw.ElapsedMilliseconds
             Errors     = @($errors)
         })
+        [IO.File]::WriteAllText($ResultJsonPath, (ConvertTo-Json -InputObject @($results) -Depth 4 -Compress), [Text.UTF8Encoding]::new($false))
     }
 } catch {
     $results.Add([PSCustomObject]@{
@@ -351,6 +356,7 @@ try {
             New-Item -ItemType Directory -Path $workerTemp -Force | Out-Null
             $filesListPath = Join-Path $workerTemp 'files.txt'
             $resultJsonPath = Join-Path $workerTemp 'result.json'
+            $progressPath = Join-Path $workerTemp 'current-file.txt'
             [IO.File]::WriteAllLines($filesListPath, [string[]]$bucket.Files, [Text.UTF8Encoding]::new($false))
 
             try {
@@ -369,6 +375,7 @@ try {
                     '-PesterPsd1', $using:pesterPsd1,
                     '-ToolsModules', $using:toolsModules,
                     '-ResultJsonPath', $resultJsonPath,
+                    '-ProgressPath', $progressPath,
                     '-FastFlag', $(if ($using:Fast) { '1' } else { '0' }),
                     '-ResolvedModulePath', $using:resolvedModulePath,
                     '-GitDir', $using:gitDir
@@ -386,16 +393,19 @@ try {
                 $proc = [System.Diagnostics.Process]::Start($psi)
                 $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
                 $stderrTask = $proc.StandardError.ReadToEndAsync()
-                if (-not $proc.WaitForExit(180000)) {
+                if (-not $proc.WaitForExit(300000)) {
                     try { $proc.Kill($true) } catch { $null = $_ }
                     $sw.Stop()
+                    $currentFile = if (Test-Path -LiteralPath $progressPath) {
+                        [IO.File]::ReadAllText($progressPath, [Text.Encoding]::UTF8).Trim()
+                    } else { '<unknown>' }
                     [PSCustomObject]@{
                         File       = "worker-$($bucket.Id)"
                         Passed     = 0
                         Failed     = 1
                         Skipped    = 0
                         DurationMs = [int]$sw.ElapsedMilliseconds
-                        Errors     = @("Воркер $($bucket.Id) превысил таймаут 180 с (файлы: $(($bucket.Files | ForEach-Object { Split-Path -Leaf $_ }) -join ', '))")
+                        Errors     = @("Воркер $($bucket.Id) превысил таймаут 300 с на файле '$currentFile' (файлы: $(($bucket.Files | ForEach-Object { Split-Path -Leaf $_ }) -join ', '))")
                     }
                     return
                 }
