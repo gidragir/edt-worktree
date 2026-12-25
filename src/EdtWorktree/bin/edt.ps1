@@ -54,7 +54,7 @@ try {
     exit $EXIT_USAGE
 }
 
-$known = @('open', 'new', 'warmup', 'add', 'remove', 'status', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')
+$known = @('open', 'new', 'warmup', 'add', 'remove', 'status', 'mcp', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')
 if ($known -notcontains $Command.ToLower()) {
     Write-Host "Неизвестная подкоманда '$Command'. Доступны: $($known -join ', ')." -ForegroundColor Red
     exit $EXIT_USAGE
@@ -67,7 +67,9 @@ try {
     # Подкоманды-таблицы возвращают объекты: в CLI их показывают таблицей. Строки
     # (config path) выводятся как есть. Остальное (vr, open) идёт потоком, без буфера.
     $objects = @()
-    if ($params['Command'] -in @('status', 'update', 'setup', 'project', 'config', 'doctor')) {
+    # mcp -Json отдаёт готовую строку: её нельзя ни буферизовать в таблицу, ни дополнять.
+    $mcpTable = $params['Command'] -eq 'mcp' -and -not (@($Arguments) -match '^--?json$')
+    if ($mcpTable -or $params['Command'] -in @('status', 'update', 'setup', 'project', 'config', 'doctor')) {
         $output = @(Invoke-EdtCommand @params)
         $objects = @($output | Where-Object { $_ -is [PSCustomObject] })
         if ($objects.Count -gt 0) {

@@ -14,11 +14,12 @@
 
     $flags = @{
         Refresh = $false; NoGui = $false; SkipGit = $false; Purge = $false
-        WhatIf = $false; Yes = $false; NoProjects = $false
+        WhatIf = $false; Yes = $false; NoProjects = $false; Wait = $false; Json = $false
     }
     $values = @{
         Extensions = $null; RefBranch = $null; CfProject = $null
         ReposRoot = $null; WorktreesRoot = $null; WorkspacesRoot = $null; Base = $null
+        McpPort = $null; Timeout = $null; Path = $null; As = $null; McpName = $null
     }
     $positional = @()
     $used = [System.Collections.Generic.List[string]]::new()
@@ -32,6 +33,8 @@
         '^--?what-?if$|^--?dry-?run$'  = 'WhatIf'
         '^--?yes$'                     = 'Yes'
         '^--?no-?projects$'            = 'NoProjects'
+        '^--?wait$'                    = 'Wait'
+        '^--?json$'                    = 'Json'
     }
     # Ключи со значением.
     $valueMap = [ordered]@{
@@ -42,6 +45,11 @@
         '^--?worktrees-?root$'           = 'WorktreesRoot'
         '^--?workspaces-?root$'          = 'WorkspacesRoot'
         '^--?base$'                      = 'Base'
+        '^--?mcp-?port$'                 = 'McpPort'
+        '^--?timeout$'                   = 'Timeout'
+        '^--?path$'                      = 'Path'
+        '^--?as$'                        = 'As'
+        '^--?mcp-?name$'                 = 'McpName'
     }
 
     $list = @($Items | Where-Object { $_ })

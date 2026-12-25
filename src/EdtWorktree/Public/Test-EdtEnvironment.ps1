@@ -95,6 +95,29 @@
         else { & $add "paths.$key" 'error' "Каталог не существует: $dir" 'edt setup' }
     }
 
+    # Порты MCP: только настройки рабочих областей, без сети.
+    $range = [string](Get-EdtWtProperty (Get-EdtWtProperty $cfg 'mcp') 'port_range' '32911-32999')
+    if (ConvertFrom-EdtWtPortRange -PortRange $range) { & $add 'mcp.port_range' 'ok' $range }
+    else { & $add 'mcp.port_range' 'error' "Неверный диапазон '$range': нужно от-до, 1024..65535, начало <= конец" 'edt config set mcp.port_range null' }
+
+    try {
+        $wsRoot = [string](Get-EdtWtProperty $cfg.paths 'workspaces_root' '') -replace '/', '\'
+        $holders = @(if ($wsRoot) {
+                foreach ($dir in Get-EdtWtWorkspaceDirs -WorkspacesRoot $wsRoot) {
+                    # Эталоны и их сборочные копии (_reference*) как задачи не открывают.
+                    if ($dir.Name -like '_reference*') { continue }
+                    $port = Get-EdtWtMcpPort -WorkspaceDir $dir.FullName
+                    if ($null -ne $port) { [pscustomobject]@{ Port = $port; Project = $dir.Parent.Name; Worktree = $dir.Name } }
+                }
+            })
+        foreach ($group in @($holders | Group-Object Port | Where-Object Count -gt 1)) {
+            $where = @($group.Group | ForEach-Object { "$($_.Project)\$($_.Worktree)" }) -join ', '
+            & $add "порт MCP $($group.Name)" 'warn' "Записан в нескольких рабочих областях: $where" (Get-EdtWtMcpPortFix -Config $cfg -Holders $group.Group)
+        }
+    } catch {
+        & $add 'порты MCP' 'error' "Проверка портов прервалась: $($_.Exception.Message)" 'edt mcp'
+    }
+
     # Проекты
     $names = @($cfg.projects.PSObject.Properties | ForEach-Object { $_.Name })
     if ($names.Count -eq 0) {

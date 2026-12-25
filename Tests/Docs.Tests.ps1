@@ -78,7 +78,7 @@ Describe 'Документация' {
     }
 
     It 'все подкоманды описаны в README и COMMANDS.md' -ForEach @(
-        'setup', 'project', 'config', 'doctor', 'warmup', 'open', 'new', 'add', 'remove', 'status', 'update', 'vr', 'self-update', 'uninstall'
+        'setup', 'project', 'config', 'doctor', 'warmup', 'open', 'new', 'add', 'remove', 'status', 'mcp', 'update', 'vr', 'self-update', 'uninstall'
     ) {
         $script:Readme | Should -Match "edt $_"
         $script:Commands | Should -Match "edt $_"

@@ -115,14 +115,16 @@ edt open my-project TASK-123    # worktree feature/TASK-123, рабочая об
 | `edt project list` | Проекты: эталонная ветка, текущая ветка клона, рабочие/найденные расширения, есть ли эталон |
 | `edt project add [имя]` | Зарегистрировать клон. Без диалога: `-Extensions all\|none\|<имена>`, `-RefBranch`, `-CfProject` |
 | `edt project ext <проект> [+имя] [-имя]` | Рабочие расширения: без правок - список с отметками, с правками - без диалога |
-| `edt project set <проект> -RefBranch <ветка> \| -CfProject <путь>` | Редкие правки проекта |
+| `edt project set <проект> -RefBranch <ветка> \| -CfProject <путь> \| -McpName <имя>` | Редкие правки проекта |
 | `edt project remove <проект>` | Убрать проект из конфига; файлы не трогаются |
 | `edt warmup [проект]` | Подтянуть `ref_branch` клона и собрать эталон: конфигурация + рабочие расширения, `build`, `validate`. Прежний эталон заменяется только полностью собранным. Ключ `-SkipGit` |
-| `edt open [проект ветка]` | Worktree (создаётся при необходимости), рабочая область из эталона, IDE. Ключи `-NoGui`, `-Refresh` |
+| `edt open [проект ветка]` | Worktree (создаётся при необходимости), рабочая область из эталона, IDE. Ключи `-NoGui`, `-Refresh`, `-McpPort`, `-Wait`, `-Timeout` (см. «MCP-серверы EDT») |
 | `edt new [проект] <ветка>` | Только git worktree ветки, без области и IDE: файлы копируются из клона вместе с датами, и `edt open` не выравнивает их заново; выводит путь. Ключ `-Base <ссылка>` |
 | `edt add <расширения>` | Подключить расширения к области текущего worktree; IDE перезапускается |
 | `edt remove [проект] [ветка]` | Удалить рабочую область и git worktree (с подтверждением) |
 | `edt status [проект]` | Области, блокировки и занявшие их процессы |
+| `edt mcp [list] [проект] [-Json]` | Порт, URL и состояние MCP-сервера каждой области |
+| `edt mcp sync [-Path <каталог>] [-As <имя>]` | Записать адреса MCP областей этого каталога в `.mcp.json` |
 | `edt update [проекты]` | Подтянуть `ref_branch` в клонах и пересобрать отставшие эталоны; для расписания. Ключ `-SkipGit` (пересобрать все) |
 | `edt vr <аргументы vrunner>` | vrunner с рабочей областью текущего worktree |
 | `edt doctor` | Проверка окружения и проектов; у каждой проблемы - команда исправления |
@@ -178,6 +180,42 @@ edt open my-project TASK-123    # worktree feature/TASK-123, рабочая об
 строкой. Не наполненный до конца worktree удаляется (ветка остаётся), повторный
 вызов создаёт его заново.
 
+### MCP-серверы EDT
+
+Плагин EDT-MCP слушает один порт на экземпляр IDE, и без настройки это 8765 у
+всех областей. Чтобы открыть несколько областей одновременно и знать, чей порт,
+порт задаётся командой:
+
+```powershell
+edt open my-project TASK-123 -McpPort auto -Wait   # свой порт, ждать готовности
+edt mcp                                            # порт, URL и состояние каждой области
+edt mcp sync                                       # адреса - в .mcp.json текущего каталога
+```
+
+- `-McpPort <1024-65535>` записывает этот порт в настройки области, `auto`
+  оставляет уже заданный (если он не записан и в другой области) или берёт
+  свободный из `mcp.port_range`. Порт переживает `-Refresh`. Без ключа настройки
+  MCP не трогаются. Порт записывается только при закрытой IDE: EDT перезаписывает
+  настройки при выходе, поэтому смена порта открытой области - ошибка. Явный
+  порт, записанный и в другой области, - предупреждение, а если его уже слушает
+  другой процесс - ошибка.
+- `-Wait` возвращает управление, когда MCP отвечает и все проекты `ready`;
+  `-Timeout <сек>` - предел, по умолчанию 600. Чужой процесс на порту, закрытая
+  IDE или истёкший срок - ошибка (код 1), IDE при этом не закрывается. Открытую
+  область `-Wait` только ждёт; `-Refresh -Wait` при открытой IDE закрывает её и
+  пересобирает область. С `-NoGui` несовместим.
+- `edt mcp [проект]` показывает области с заданным портом или запущенной IDE.
+  Состояния: `ready`, `loading`, `no-mcp` (IDE запущена, порт не слушается),
+  `conflict` (порт слушает другой процесс), `unknown` (MCP не ответил или требует
+  токен), `closed`. `-Json` печатает только JSON-массив, `[]` без областей.
+- `edt mcp sync` берёт области, чей worktree равен каталогу `-Path` (по умолчанию
+  текущему) или лежит в нём. Имя сервера - `edt-<проект>` или заданное
+  `edt project set <проект> -McpName <имя>`; `-As <имя>` задаёт имя явно, когда
+  область одна. Меняется только `url` этих серверов, прочие серверы и поля
+  сохраняются. Отслеживаемый git или повреждённый `.mcp.json` не меняется; две
+  области с одним именем сервера - ошибка.
+- Токен авторизации EDT-MCP модуль не читает и не выводит.
+
 ### `edt vr`
 
 Вызывается из каталога worktree. Настройки базы vrunner берёт из
@@ -213,6 +251,7 @@ edt open my-project TASK-123    # worktree feature/TASK-123, рабочая об
     "timeout_sec": 7200
   },
   "git": { "remote": "origin", "branch_prefix": "feature/" },
+  "mcp": { "port_range": "32911-32999" },
   "projects": {
     "my-project": {
       "ref_branch": "develop",
@@ -227,6 +266,8 @@ edt open my-project TASK-123    # worktree feature/TASK-123, рабочая об
   найденный 1C:EDT, `max_heap`/`gui_max_heap` - по свободной памяти, `vm_path` -
   см. «Решение проблем».
 - `extensions` - рабочие расширения: только они попадают в эталон.
+- `mcp.port_range` - порты, из которых берёт `edt open -McpPort auto`.
+  `projects.<проект>.mcp_name` (необязательный) - имя сервера для `edt mcp sync`.
 - `edt.prefs_source` - откуда брать настройки IDE:
   - файл экспорта настроек EDT (`.epf`, «Файл > Экспорт > Параметры»): все его
     ключи рабочей области применяются к эталону и к каждой рабочей области
@@ -268,6 +309,8 @@ edt open my-project TASK-123    # worktree feature/TASK-123, рабочая об
   (Zulu, BellSoft, Axiom, Java); иначе запуск без `-vm` с предупреждением.
   `edt doctor` показывает выбранную JVM и причину. Явно:
   `edt config set edt.vm_path "C:\Program Files\Zulu\zulu-17\bin\server\jvm.dll"`.
+- **«порт MCP N» в `edt doctor`.** Один порт записан в нескольких областях:
+  одновременно он достанется только одной IDE. Выполните команду из колонки Fix.
 - **«Эталон занят».** Эталон открыт в EDT. Закройте эту IDE и повторите
   `edt warmup`; модуль чужие процессы не закрывает.
 - **«Клон стоит на '<x>', эталон собирается с '<ref>'».** Переключите клон
@@ -331,7 +374,7 @@ edt open my-project TASK-123    # worktree feature/TASK-123, рабочая об
   `Invoke-EdtWorktreeAdd`, `Invoke-EdtWorktreeClean`, `Get-EdtWorktreeList`,
   `Update-EdtWtReference`, `Invoke-EdtSetup`, `Get-EdtConfig`/`Set-EdtConfig`,
   `Get-EdtProject`/`Add-EdtProject`/`Set-EdtProject`/`Remove-EdtProject`/`Set-EdtProjectExtension`,
-  `Test-EdtEnvironment` (doctor), `Update-EdtSelf`, `Uninstall-EdtWorktree`, `Get-EdtWtContext`.
+  `Test-EdtEnvironment` (doctor), `Get-EdtMcpEndpoint`/`Sync-EdtMcpConfig`, `Update-EdtSelf`, `Uninstall-EdtWorktree`, `Get-EdtWtContext`.
 - `src/EdtWorktree/Private/` - внутренние функции по областям:
   - `src/EdtWorktree/Private/Config` - конфиг;
   - `src/EdtWorktree/Private/Discovery` - проекты в клоне, проект по пути;
@@ -339,6 +382,7 @@ edt open my-project TASK-123    # worktree feature/TASK-123, рабочая об
   - `src/EdtWorktree/Private/Git` - git (`Invoke-EdtWtGit`), ветки, worktree;
   - `src/EdtWorktree/Private/Install` - вид установки, shim, ссылка модуля, PATH;
   - `src/EdtWorktree/Private/Interaction` - диалоги и разбор общих ключей;
+  - `src/EdtWorktree/Private/Mcp` - порт MCP-сервера, его владелец и готовность;
   - `src/EdtWorktree/Private/Process` - поиск EDT, JVM, запуск GUI, `1cedtcli`, vrunner;
   - `src/EdtWorktree/Private/Workspace` - рабочие области, настройки IDE, справка.
 - `src/EdtWorktree/Completers/` - автодополнение `edt`.

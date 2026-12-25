@@ -127,6 +127,23 @@ Describe 'Resolve-EdtWtWrapperArgs' {
         $r.Values.WorkspacesRoot | Should -Be 'c'
     }
 
+    It 'ключи MCP в обоих стилях' {
+        foreach ($items in @(
+                , @('-McpPort', 'auto', '-Wait', '-Timeout', '5', '-Json', '-Path', 'D:\x y', '-As', 'n', '-McpName', 'm')
+                , @('--mcp-port', 'auto', '--wait', '--timeout', '5', '--json', '--path', 'D:\x y', '--as', 'n', '--mcp-name', 'm')
+            )) {
+            $r = & $script:Wrap $items
+            $r.Flags.Wait | Should -BeTrue
+            $r.Flags.Json | Should -BeTrue
+            $r.Values.McpPort | Should -Be 'auto'
+            $r.Values.Timeout | Should -Be '5'
+            $r.Values.Path | Should -Be 'D:\x y'
+            $r.Values.As | Should -Be 'n'
+            $r.Values.McpName | Should -Be 'm'
+            @($r.Extensions).Count | Should -Be 0
+        }
+    }
+
     It '--dry-run равнозначен -WhatIf' {
         (& $script:Wrap @('--dry-run')).Flags.WhatIf | Should -BeTrue
     }

@@ -103,6 +103,43 @@ Describe 'Диспетчер edt: проекты и конфиг' {
         Should -Invoke Remove-EdtProject -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $Name -eq 'demo' -and $Confirm -eq $false }
     }
 
+    It 'project set -McpName (оба стиля ключа)' {
+        Invoke-EdtCommand project set demo -McpName edt-one
+        Should -Invoke Set-EdtProject -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $Name -eq 'demo' -and $McpName -eq 'edt-one' }
+        Invoke-EdtCommand project set demo --mcp-name edt-two
+        Should -Invoke Set-EdtProject -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $McpName -eq 'edt-two' }
+    }
+
+    It 'mcp [list] [проект] [-Json] -> Get-EdtMcpEndpoint' {
+        Mock -ModuleName EdtWorktree Get-EdtMcpEndpoint {}
+        Invoke-EdtCommand mcp
+        Invoke-EdtCommand mcp list
+        Should -Invoke Get-EdtMcpEndpoint -ModuleName EdtWorktree -Exactly 2 -ParameterFilter { -not $ProjectName -and -not $Json }
+        Invoke-EdtCommand mcp demo
+        Invoke-EdtCommand mcp list demo --json
+        Should -Invoke Get-EdtMcpEndpoint -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $ProjectName -eq 'demo' -and -not $Json }
+        Should -Invoke Get-EdtMcpEndpoint -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $ProjectName -eq 'demo' -and $Json }
+    }
+
+    It 'mcp sync [-Path] [-As] -> Sync-EdtMcpConfig' {
+        Mock -ModuleName EdtWorktree Sync-EdtMcpConfig {}
+        Invoke-EdtCommand mcp sync
+        Should -Invoke Sync-EdtMcpConfig -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { -not $PSBoundParameters.ContainsKey('As') -and -not $WhatIf }
+        Invoke-EdtCommand mcp sync -Path 'X:\a b' -As 1c-mcp-edt --dry-run
+        Should -Invoke Sync-EdtMcpConfig -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $Path -eq 'X:\a b' -and $As -eq '1c-mcp-edt' -and $WhatIf }
+    }
+
+    It 'mcp: чужие ключи и лишние аргументы отвергаются' {
+        Mock -ModuleName EdtWorktree Get-EdtMcpEndpoint {}
+        Mock -ModuleName EdtWorktree Sync-EdtMcpConfig {}
+        { Invoke-EdtCommand mcp -Path x } | Should -Throw '*Неизвестный ключ*'
+        { Invoke-EdtCommand mcp sync -Json } | Should -Throw '*Неизвестный ключ*'
+        { Invoke-EdtCommand mcp list a b } | Should -Throw '*Лишние аргументы*'
+        { Invoke-EdtCommand mcp sync demo } | Should -Throw '*Лишние аргументы*'
+        Should -Invoke Get-EdtMcpEndpoint -ModuleName EdtWorktree -Exactly 0
+        Should -Invoke Sync-EdtMcpConfig -ModuleName EdtWorktree -Exactly 0
+    }
+
     It 'неизвестная подкоманда project - ошибка со списком' {
         { Invoke-EdtCommand project bogus } | Should -Throw '*list*add*ext*set*remove*'
     }
@@ -186,6 +223,21 @@ Describe 'Диспетчер edt: рабочие области' {
         (& git -C $wt rev-parse --abbrev-ref HEAD) | Should -Be 'feature/T-1'
         (Get-Content -LiteralPath $env:EDTWT_TEST_MARK -Raw).Trim() | Should -Be $wt
         Should -Invoke Invoke-EdtWorktreeOpen -ModuleName EdtWorktree -Exactly 1 -ParameterFilter { $NoGui -and -not $Refresh }
+    }
+
+    It 'open: -McpPort, -Wait, -Timeout доходят до Invoke-EdtWorktreeOpen (оба стиля)' {
+        Invoke-EdtCommand open demo T-1 -McpPort 32950 -Wait -Timeout 900 6>$null
+        Should -Invoke Invoke-EdtWorktreeOpen -ModuleName EdtWorktree -Exactly 1 -ParameterFilter {
+            $McpPort -eq '32950' -and $Wait -and $Timeout -eq 900
+        }
+        Invoke-EdtCommand open demo T-1 --mcp-port auto --wait --timeout 5 6>$null
+        Should -Invoke Invoke-EdtWorktreeOpen -ModuleName EdtWorktree -Exactly 1 -ParameterFilter {
+            $McpPort -eq 'auto' -and $Wait -and $Timeout -eq 5
+        }
+        Invoke-EdtCommand open demo T-1 6>$null
+        Should -Invoke Invoke-EdtWorktreeOpen -ModuleName EdtWorktree -Exactly 1 -ParameterFilter {
+            -not $PSBoundParameters.ContainsKey('McpPort') -and -not $Wait -and -not $PSBoundParameters.ContainsKey('Timeout')
+        }
     }
 
     It 'open с полным именем ветки и повтор: worktree переиспользуется' {
@@ -327,7 +379,7 @@ Describe 'Автодополнение edt' {
     It 'подкоманды' {
         # PowerShell сортирует подсказки ValidateSet по алфавиту.
         $r = & $script:Complete 'edt '
-        $r | Sort-Object | Should -Be @('open', 'new', 'warmup', 'add', 'remove', 'status', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help' | Sort-Object)
+        $r | Sort-Object | Should -Be @('open', 'new', 'warmup', 'add', 'remove', 'status', 'mcp', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help' | Sort-Object)
     }
 
     It 'project -> list add ext set remove' {
@@ -338,6 +390,15 @@ Describe 'Автодополнение edt' {
         (& $script:Complete 'edt config ') | Should -Be @('show', 'path', 'set')
         (& $script:Complete 'edt config set ') | Should -Contain 'paths.repos_root'
         (& $script:Complete 'edt config set edt.m') | Should -Be @('edt.max_heap')
+    }
+
+    It 'mcp -> list sync; проект после list; значения ключей не позиционные; mcp.port_range' {
+        (& $script:Complete 'edt mcp ') | Should -Be @('list', 'sync')
+        (& $script:Complete 'edt mcp list ') | Should -Be @('demo')
+        (& $script:Complete 'edt open -McpPort auto -Timeout 5 ') | Should -Be @('demo')
+        (& $script:Complete 'edt mcp -Path x -As y ') | Should -Be @('list', 'sync')
+        (& $script:Complete 'edt project set -McpName z ') | Should -Be @('demo')
+        (& $script:Complete 'edt config set mcp.') | Should -Be @('mcp.port_range')
     }
 
     It 'имена проектов после open, warmup, update, remove и project (подкоманды с проектом)' {

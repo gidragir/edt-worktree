@@ -1336,3 +1336,127 @@ Describe 'Sync-EdtMcpConfig' {
         [IO.File]::ReadAllText($script:McpFile) | Should -Be '{}'
     }
 }
+
+Describe 'edt mcp и open -Wait через bin\edt.ps1 (дочерний процесс)' {
+    BeforeAll {
+        $script:CliRoot = Join-Path $script:TestCfg.Root 'cli'
+        $script:CliWs = Join-Path $script:CliRoot 'ws'
+        $repos = Join-Path $script:CliRoot 'repos'
+        $repo = (New-EdtWtTestRepo -Root $repos -Name 'demo' -Projects @{ 'src/cf' = 'Configuration' }).RepoPath
+        $script:CliWt = Join-Path $script:CliRoot 'wt\feature T1'
+        $out = & git -C $repo worktree add -q -b feature/T-1 $script:CliWt 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "git worktree add: $out" }
+        $cli = (New-Item -ItemType File -Force -Path (Join-Path $script:CliRoot '1cedtcli.exe')).FullName
+        $script:CliConfig = @{
+            version  = 3
+            paths    = @{ repos_root = $repos; worktrees_root = (Join-Path $script:CliRoot 'wt'); workspaces_root = $script:CliWs }
+            edt      = @{ cli_path = $cli }
+            projects = @{ demo = @{ ref_branch = 'main'; cf_project = 'src/cf'; extensions = @() } }
+        }
+        $script:Bin = Join-Path (Get-EdtWtTestModuleRoot) 'bin\edt.ps1'
+        $script:PrevEncoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+        function Write-CliConfig($Config) {
+            [IO.File]::WriteAllText($env:EDT_CONFIG_PATH, ($Config | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+        }
+        # Stdout и stderr дочернего pwsh раздельно, как их видит агент.
+        function Invoke-Cli([string]$File, [string[]]$CliArgs) {
+            $errFile = Join-Path $script:CliRoot 'stderr.txt'
+            $stdout = (& pwsh -NoProfile -File $File @CliArgs 2>$errFile | Out-String).Trim()
+            $code = $LASTEXITCODE
+            [pscustomobject]@{ Exit = $code; Out = $stdout; Err = "$(Get-Content -LiteralPath $errFile -Raw)" }
+        }
+    }
+
+    AfterAll {
+        [Console]::OutputEncoding = $script:PrevEncoding
+        Remove-Item -LiteralPath $env:EDT_CONFIG_PATH -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path "$($env:EDT_CONFIG_PATH).v2.bak*" -Force -ErrorAction SilentlyContinue
+    }
+
+    BeforeEach {
+        if (Test-Path -LiteralPath $script:CliWs) { Remove-Item -LiteralPath $script:CliWs -Recurse -Force }
+        Remove-Item -LiteralPath (Join-Path $script:CliWt '.mcp.json') -Force -ErrorAction SilentlyContinue
+        $script:Ws = Join-Path $script:CliWs 'demo\feature-T-1'
+        New-Item -ItemType Directory -Force -Path (Join-Path $script:Ws '.metadata') | Out-Null
+        & $script:Mod { param($w) Set-EdtWtMcpPort -WorkspaceDir $w -Port 32977 } $script:Ws
+        Write-CliConfig $script:CliConfig
+    }
+
+    It 'mcp -Json: stdout - только JSON-массив' {
+        $r = Invoke-Cli $script:Bin @('mcp', '-Json')
+        $r.Exit | Should -Be 0
+        $data = $r.Out | ConvertFrom-Json -NoEnumerate
+        $data.Count | Should -Be 1
+        $data[0].CodePath | Should -Be $script:CliWt
+        $data[0].Port | Should -Be 32977
+        $data[0].State | Should -Be 'closed'
+    }
+
+    It 'mcp --json без областей: stdout ровно []' {
+        Remove-Item -LiteralPath $script:CliWs -Recurse -Force
+        $r = Invoke-Cli $script:Bin @('mcp', '--json')
+        $r.Exit | Should -Be 0
+        $r.Out | Should -BeExactly '[]'
+    }
+
+    It 'mcp -Json с переносом конфига 2.x: отчёт в stderr, в stdout только JSON' {
+        Remove-Item -LiteralPath $script:CliWs -Recurse -Force
+        Write-CliConfig @{ paths = @{ projects_root = $script:CliRoot; workspaces_root = $script:CliWs } }
+        $r = Invoke-Cli $script:Bin @('mcp', '-Json')
+        $r.Exit | Should -Be 0
+        $r.Out | Should -BeExactly '[]'
+        $r.Err | Should -Match '3\.0'
+    }
+
+    It 'mcp без -Json - таблица' {
+        $r = Invoke-Cli $script:Bin @('mcp')
+        $r.Exit | Should -Be 0
+        $r.Out | Should -Match 'Worktree\s+Port\s+State'
+        $r.Out | Should -Match 'feature-T-1\s+32977\s+closed'
+    }
+
+    It 'mcp sync -Path пишет .mcp.json; -As без подходящей области - код 1' {
+        $r = Invoke-Cli $script:Bin @('mcp', 'sync', '-Path', $script:CliWt)
+        $r.Exit | Should -Be 0
+        $json = Get-Content -LiteralPath (Join-Path $script:CliWt '.mcp.json') -Raw | ConvertFrom-Json
+        $json.mcpServers.'edt-demo'.url | Should -Be 'http://localhost:32977/mcp'
+
+        $dry = Invoke-Cli $script:Bin @('mcp', 'sync', '--path', $script:CliRoot, '--as', 'x', '--what-if')
+        $dry.Exit | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $script:CliRoot '.mcp.json') | Should -BeFalse
+        $bad = Invoke-Cli $script:Bin @('mcp', 'sync', '--path', $script:Ws, '--as', 'x')
+        $bad.Exit | Should -Be 1
+        $bad.Out | Should -Match 'найдено: 0'
+    }
+
+    It 'ошибка вызова - код 2' {
+        (Invoke-Cli $script:Bin @('mcp', '-Nope')).Exit | Should -Be 2
+        (Invoke-Cli $script:Bin @('mcp', 'list', 'a', 'b')).Exit | Should -Be 2
+    }
+
+    It 'open -Wait: IDE закрылась до готовности - код 1' {
+        # IDE подменяется в дочернем процессе: первый опрос видит её на области,
+        # следующие - уже нет; порт никто не слушает.
+        $fake = Join-Path $script:CliRoot 'fake-ide.ps1'
+        [IO.File]::WriteAllText($fake, @'
+param($Bin, $Workspace, $Worktree)
+$global:FakeWorkspace = $Workspace
+$global:Looks = 0
+function global:Get-CimInstance {
+    $global:Looks++
+    if ($global:Looks -eq 1) {
+        [pscustomobject]@{ Name = '1cedt.exe'; ProcessId = 4242; CommandLine = "1cedt.exe -data `"$global:FakeWorkspace`"" }
+    }
+}
+function global:Get-NetTCPConnection { }
+Set-Location -LiteralPath $Worktree
+& $Bin open -Wait -Timeout 30
+exit $LASTEXITCODE
+'@, [Text.UTF8Encoding]::new($true))
+        $r = Invoke-Cli $fake @($script:Bin, $script:Ws, $script:CliWt)
+        $r.Out | Should -Match 'IDE закрылась до готовности MCP на порту 32977'
+        $r.Exit | Should -Be 1
+    }
+}

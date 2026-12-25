@@ -50,7 +50,7 @@ Describe 'Контракт модуля' {
     It 'подкоманды edt покрывают все операции' {
         $set = (Get-Command Invoke-EdtCommand).Parameters['Command'].Attributes |
             Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] }
-        $set.ValidValues | Should -Be @('open', 'new', 'warmup', 'add', 'remove', 'status', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')
+        $set.ValidValues | Should -Be @('open', 'new', 'warmup', 'add', 'remove', 'status', 'mcp', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')
     }
 
     It 'старых имён нет' {

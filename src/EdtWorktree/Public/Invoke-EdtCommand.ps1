@@ -16,6 +16,8 @@
             edt add <расширения>            подключить расширения
             edt remove [проект] [ветка]     удалить область и worktree
             edt status [проект]             что открыто и чем занято
+            edt mcp [list] [проект]         адреса и состояние MCP-серверов областей
+            edt mcp sync                    записать их в .mcp.json
             edt update [проекты]            подтянуть ref_branch и пересобрать эталоны
             edt vr <аргументы vrunner>      vrunner с рабочей областью этого worktree
             edt config show|path|set        конфигурация
@@ -23,7 +25,7 @@
             edt self-update, edt uninstall  обновление и удаление модуля
 
     .PARAMETER Command
-        open, new, warmup, add, remove, status, update, vr, setup, project, config,
+        open, new, warmup, add, remove, status, mcp, update, vr, setup, project, config,
         doctor, self-update, uninstall, help.
 
     .PARAMETER Arguments
@@ -68,12 +70,22 @@
 
     .EXAMPLE
         edt status | Where-Object Locked -eq 'LOCK'
+
+    .EXAMPLE
+        edt open my-project TASK-123 -McpPort auto -Wait
+
+        Открывает область со своим портом EDT-MCP и ждёт готовности проектов.
+
+    .EXAMPLE
+        edt mcp sync -As 1c-mcp-edt
+
+        Из каталога worktree: записывает адрес MCP-сервера его области в .mcp.json.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSShouldProcess', '')]
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Position = 0)]
-        [ValidateSet('open', 'new', 'warmup', 'add', 'remove', 'status', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')]
+        [ValidateSet('open', 'new', 'warmup', 'add', 'remove', 'status', 'mcp', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')]
         [string]$Command = 'help',
 
         [Parameter(ValueFromRemainingArguments = $true)]
@@ -107,6 +119,15 @@
         }
     }
 
+    # У mcp подкоманда необязательна: другое первое слово - имя проекта.
+    if ($Command -eq 'mcp') {
+        $sub = 'list'
+        if ($tokens.Count -gt 0 -and $tokens[0] -in @('list', 'sync')) {
+            $sub = $tokens[0].ToLower()
+            $tokens = @($tokens | Select-Object -Skip 1)
+        }
+    }
+
     # Слова со свободным вводом разбираются ДО общего парсера: -cfe_a - правка, а не ключ.
     $changes = @()
     $configKeyValue = @()
@@ -129,7 +150,8 @@
     }
 
     $allowed = @(switch ($Command) {
-        'open' { @('-Refresh', '-NoGui', '-WhatIf', '-Yes') }
+        'open' { @('-Refresh', '-NoGui', '-McpPort', '-Wait', '-Timeout', '-WhatIf', '-Yes') }
+        'mcp' { if ($sub -eq 'sync') { @('-Path', '-As', '-WhatIf', '-Yes') } else { @('-Json') } }
         'new' { @('-Base', '-WhatIf', '-Yes') }
         'warmup' { @('-SkipGit', '-WhatIf', '-Yes') }
         'add' { @('-NoGui', '-WhatIf', '-Yes') }
@@ -142,7 +164,7 @@
             switch ($sub) {
                 'add' { @('-Extensions', '-RefBranch', '-CfProject', '-WhatIf', '-Yes') }
                 'ext' { @('-WhatIf', '-Yes') }
-                'set' { @('-RefBranch', '-CfProject', '-WhatIf', '-Yes') }
+                'set' { @('-RefBranch', '-CfProject', '-McpName', '-WhatIf', '-Yes') }
                 'remove' { @('-WhatIf', '-Yes') }
                 default { @() }
             }
@@ -180,6 +202,9 @@
             $params = $common.Clone()
             $params['NoGui'] = $parsed.Flags.NoGui
             $params['Refresh'] = $parsed.Flags.Refresh
+            if ($parsed.Values.McpPort) { $params['McpPort'] = $parsed.Values.McpPort }
+            if ($parsed.Flags.Wait) { $params['Wait'] = $true }
+            if ($parsed.Values.Timeout) { $params['Timeout'] = $parsed.Values.Timeout }
 
             Confirm-EdtWtProjectKnown -Name ($positional | Select-Object -First 1) -Params $common
             $target = Resolve-EdtWtTarget -Positional $positional -Command 'open'
@@ -246,6 +271,27 @@
             }
         }
 
+        'mcp' {
+            if ($sub -eq 'sync') {
+                if ($positional.Count -gt 0) {
+                    throw "Лишние аргументы: $($positional -join ', '). Использование: edt mcp sync [-Path <каталог>] [-As <имя>]"
+                }
+                $params = $common.Clone()
+                if ($parsed.Values.Path) { $params['Path'] = $parsed.Values.Path }
+                if ($parsed.Values.As) { $params['As'] = $parsed.Values.As }
+
+                Sync-EdtMcpConfig @params
+            } else {
+                if ($positional.Count -gt 1) {
+                    throw "Лишние аргументы: $(($positional | Select-Object -Skip 1) -join ', '). Использование: edt mcp [list] [проект] [-Json]"
+                }
+                $params = @{ Json = $parsed.Flags.Json }
+                if ($positional.Count -gt 0) { $params['ProjectName'] = $positional[0] }
+
+                Get-EdtMcpEndpoint @params
+            }
+        }
+
         'update' {
             $params = $common.Clone()
             $params['SkipGit'] = $parsed.Flags.SkipGit
@@ -284,11 +330,12 @@
                     Set-EdtProjectExtension @params
                 }
                 'set' {
-                    if ($positional.Count -eq 0) { throw 'Использование: edt project set <проект> -RefBranch <ветка> | -CfProject <путь>' }
+                    if ($positional.Count -eq 0) { throw 'Использование: edt project set <проект> -RefBranch <ветка> | -CfProject <путь> | -McpName <имя>' }
                     $params = $common.Clone()
                     $params['Name'] = $positional[0]
                     if ($parsed.Values.RefBranch) { $params['RefBranch'] = $parsed.Values.RefBranch }
                     if ($parsed.Values.CfProject) { $params['CfProject'] = $parsed.Values.CfProject }
+                    if ($parsed.Values.McpName) { $params['McpName'] = $parsed.Values.McpName }
                     Set-EdtProject @params
                 }
                 'remove' {

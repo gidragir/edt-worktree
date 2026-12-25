@@ -30,11 +30,17 @@
         [switch]$Json
     )
 
-    $cfg = Get-EdtWtConfig
+    # Первое чтение конфига 2.x переносит его и печатает отчёт. С -Json stdout - только JSON,
+    # поэтому отчёт уходит в stderr.
+    $cfg = if ($Json) {
+        Get-EdtWtConfig 6>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.InformationRecord]) { [Console]::Error.WriteLine("$_") } else { $_ }
+        }
+    } else { Get-EdtWtConfig }
     $root = $cfg.paths.workspaces_root -replace '/', '\'
 
     $rows = [System.Collections.Generic.List[object]]::new()
-    $codePaths = @{}   # проект -> (имя области -> путь worktree)
+    $worktrees = @{}   # проект -> карта Get-EdtWtWorktreeMap
 
     foreach ($wsDir in Get-EdtWtWorkspaceDirs -WorkspacesRoot $root -ProjectName $ProjectName) {
         $workspace = $wsDir.FullName
@@ -44,19 +50,8 @@
         if ($null -eq $port) { $port = 8765 }
 
         $project = $wsDir.Parent.Name
-        if (-not $codePaths.ContainsKey($project)) {
-            $map = @{}
-            $repo = if ($cfg.paths.repos_root) { Join-Path $cfg.paths.repos_root $project }
-            if ($repo -and (Test-Path -LiteralPath (Join-Path $repo '.git'))) {
-                $path = $null
-                foreach ($line in Invoke-EdtWtGit -C $repo worktree list --porcelain 2>$null) {
-                    # Имя области - как в Get-EdtWtContext: ветка, без ветки - имя каталога.
-                    if ($line -match '^worktree\s+(.+)$') { $path = $Matches[1] -replace '/', '\' }
-                    elseif ($line -match '^branch\s+refs/heads/(.+)$') { $map[(ConvertTo-EdtWtSafeName $Matches[1])] = $path }
-                    elseif ($line -eq 'detached') { $map[(ConvertTo-EdtWtSafeName (Split-Path -Leaf $path))] = $path }
-                }
-            }
-            $codePaths[$project] = $map
+        if (-not $worktrees.ContainsKey($project)) {
+            $worktrees[$project] = if ($cfg.paths.repos_root) { Get-EdtWtWorktreeMap -RepoPath (Join-Path $cfg.paths.repos_root $project) } else { @{} }
         }
 
         $processId = $null
@@ -78,7 +73,7 @@
                 PSTypeName = 'EdtWorktree.McpEndpoint'
                 Project    = $project
                 Worktree   = $wsDir.Name
-                CodePath   = [string]$codePaths[$project][$wsDir.Name]
+                CodePath   = [string](Get-EdtWtProperty $worktrees[$project][$wsDir.Name] 'Path')
                 Workspace  = $workspace
                 Port       = $port
                 Url        = "http://localhost:$port/mcp"

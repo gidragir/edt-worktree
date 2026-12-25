@@ -13,15 +13,9 @@
         [scriptblock]$ProbeScript
     )
 
-    if ($PortRange -notmatch '^(\d+)-(\d+)$') {
-        throw "Некорректный диапазон портов MCP: '$PortRange'. Ожидается формат 'start-end' (1024..65535)."
-    }
-
-    [int]$start = 0
-    [int]$end = 0
-    if (-not [int]::TryParse($Matches[1], [ref]$start) -or -not [int]::TryParse($Matches[2], [ref]$end) -or
-        $start -lt 1024 -or $end -gt 65535 -or $start -gt $end) {
-        throw "Диапазон портов MCP '$PortRange' вне допустимых границ 1024..65535 или start > end."
+    $range = ConvertFrom-EdtWtPortRange -PortRange $PortRange
+    if (-not $range) {
+        throw "Некорректный диапазон портов MCP: '$PortRange'. Ожидается 'от-до' (1024..65535, начало <= конец)."
     }
 
     $excludeFull = if ($ExcludeWorkspace) {
@@ -42,7 +36,7 @@
         }
     }
 
-    for ($port = $start; $port -le $end; $port++) {
+    for ($port = $range.From; $port -le $range.To; $port++) {
         if ($used.Contains($port)) { continue }
 
         $isFree = $false

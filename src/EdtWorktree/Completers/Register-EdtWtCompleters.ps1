@@ -17,7 +17,7 @@ function Register-EdtWtCompleters {
         $projects = @(@($cfg.projects.PSObject.Properties).ForEach('Name'))
 
         # Ключи со значением: само значение позиционным не считается.
-        $valueKeys = @('extensions', 'refbranch', 'cfproject', 'reposroot', 'worktreesroot', 'workspacesroot', 'base')
+        $valueKeys = @('extensions', 'refbranch', 'cfproject', 'reposroot', 'worktreesroot', 'workspacesroot', 'base', 'mcpport', 'timeout', 'path', 'as', 'mcpname')
         $commonFlag = '^--?(what-?if|dry-?run|yes)$'
 
         $positional = @()
@@ -86,7 +86,7 @@ function Register-EdtWtCompleters {
         $candidates = @()
 
         if ($positional.Count -eq 0) {
-            $candidates = @('open', 'new', 'warmup', 'add', 'remove', 'status', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')
+            $candidates = @('open', 'new', 'warmup', 'add', 'remove', 'status', 'mcp', 'update', 'vr', 'setup', 'project', 'config', 'doctor', 'self-update', 'uninstall', 'help')
         } else {
             switch ($subcommand) {
                 { $_ -in @('open', 'new', 'remove') } {
@@ -97,6 +97,10 @@ function Register-EdtWtCompleters {
                 }
                 { $_ -in @('warmup', 'status') } {
                     if ($rest.Count -eq 0) { $candidates = $projects }
+                }
+                'mcp' {
+                    if ($rest.Count -eq 0) { $candidates = @('list', 'sync') }
+                    elseif ($rest.Count -eq 1 -and $rest[0] -eq 'list') { $candidates = $projects }
                 }
                 'update' {
                     $candidates = @($projects | Where-Object { $rest -notcontains $_ })
@@ -145,7 +149,7 @@ function Register-EdtWtCompleters {
                     } elseif ($rest[0] -eq 'set' -and $rest.Count -eq 1) {
                         $candidates = @('paths.repos_root', 'paths.worktrees_root', 'paths.workspaces_root',
                             'edt.cli_path', 'edt.vm_path', 'edt.prefs_source', 'edt.max_heap', 'edt.gui_max_heap',
-                            'edt.extra_vmargs', 'edt.timeout_sec', 'git.remote', 'git.branch_prefix')
+                            'edt.extra_vmargs', 'edt.timeout_sec', 'git.remote', 'git.branch_prefix', 'mcp.port_range')
                     }
                 }
             }

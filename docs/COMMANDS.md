@@ -3,7 +3,8 @@
 Шаблоны вызовов для рабочих областей 1C:EDT. Плейсхолдеры: `$project` — имя
 проекта (папка клона в `repos_root`), `$branch` — ветка задачи (`TASK-123`
 превращается в `feature/TASK-123`, полное имя вроде `bugfix/x` берётся как есть),
-`$extension` — имя папки расширения (`cfe_ad`) или путь относительно клона.
+`$extension` — имя папки расширения (`cfe_ad`) или путь относительно клона,
+`$path` — каталог, в котором лежит `.mcp.json`.
 
 ## Установить
 Ставит модуль из zip выпуска GitHub и shim edt в PATH, запускает мастер настройки
@@ -143,6 +144,18 @@ edt open $project $branch -Refresh
 edt open $project $branch -Refresh -WhatIf
 ```
 
+## Свой порт MCP
+Порт EDT-MCP записывается в область (auto - свободный из mcp.port_range) и переживает -Refresh
+```snippet-template
+edt open $project $branch -McpPort auto
+```
+
+## Дождаться MCP
+Возвращается, когда MCP отвечает и все проекты ready; открытую область только ждёт, с -Refresh закрывает IDE и пересобирает
+```snippet-template
+edt open $project $branch -McpPort auto -Wait -Timeout 900
+```
+
 ## Подключить расширение
 Доимпорт в область текущего worktree, IDE перезапускается автоматически
 ```snippet-template
@@ -177,6 +190,42 @@ edt status | Where-Object Locked -eq 'LOCK'
 Ограничивает сводку одним проектом
 ```snippet-template
 edt status $project
+```
+
+## Адреса MCP
+Порт, URL и состояние MCP-сервера каждой области с портом или запущенной IDE
+```snippet-template
+edt mcp
+```
+
+## Адреса MCP в JSON
+Для агентов и скриптов: в stdout только JSON-массив
+```snippet-template
+edt mcp list $project -Json
+```
+
+## Записать .mcp.json
+Меняет url серверов областей, чей worktree лежит в каталоге; прочее сохраняет, файл под git не трогает
+```snippet-template
+edt mcp sync -Path $path
+```
+
+## Сервер под своим именем
+Когда в каталоге одна область: например, чтобы заменить глобальный 1c-mcp-edt
+```snippet-template
+edt mcp sync -As 1c-mcp-edt
+```
+
+## Имя MCP-сервера проекта
+Вместо edt-<проект> в .mcp.json
+```snippet-template
+edt project set $project -McpName edt-$project
+```
+
+## Порты для auto
+Диапазон, из которого берёт -McpPort auto
+```snippet-template
+edt config set mcp.port_range 32911-32999
 ```
 
 ## Обновить эталоны

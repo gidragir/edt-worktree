@@ -38,6 +38,8 @@
 - **Быстрое создание worktree** (`New-EdtWtWorktree`, `edt new`): `git worktree add --no-checkout`, затем `Initialize-EdtWtWorktreeFiles` копирует индекс клона (первым, с его датой) и отслеживаемые файлы с датами (`robocopy`, неотслеживаемое исключается полными путями), `update-index -q --refresh`, `git reset --hard`, хук `post-checkout` (`git hook run`). Условия копирования - `Get-EdtWtFastCopyBlocker`; при отказе или сбое - обычная выгрузка. `reset --hard` и `worktree remove --force` выполняются только в worktree, созданном этим вызовом; клон только читается. В `Invoke-EdtWtGit` разделитель `--` передавать в кавычках (`'--'`): PowerShell иначе съедает его.
 - **Привязка EGit** (`.projects\<project>\org.eclipse.egit.core`) при перепривязке не удаляется: признак Team Provider хранится в свойствах ресурсов, и без файла EGit пишет `NoSuchFileException` на каждую отрисовку дерева.
 
+- **Порт MCP**: порт MCP писать только при закрытой IDE, после prefs. EDT перезаписывает настройки области при выходе (`Assert-EdtWtMcpPortWritable`), а перенос настроек IDE (`Copy-EdtWtPreferences`) не должен затирать записанный порт: `Set-EdtWtMcpPort` вызывается после него и до `Start-EdtWtGui`. Выбор и запись идут под мьютексом `Local\EdtWorktree.McpPort`. Источник истины - prefs области, отдельного реестра портов нет; токен EDT-MCP модуль не читает и не выводит, `edt doctor` в сеть не ходит.
+
 ## 5. Конфиг пользователя `config.json`
 
 - Один файл: `%APPDATA%\EdtWorktree\config.json` (схема v3, `version: 3`), путь — `Get-EdtWtUserConfigPath`, переопределяется `EDT_CONFIG_PATH`. Конфига в репозиториях проектов нет.
@@ -48,7 +50,7 @@
 
 ## 6. Раскладка модуля
 
-- Одна функция - один файл `src/EdtWorktree/{Public|Private/<Подсистема>}/<Имя>.ps1`; имя файла = имя функции. В `Public/` только экспортируемые функции (совпадают с `FunctionsToExport`); приватные - в `Private/<Подсистема>/` (Config, Git, Eclipse, Process, Workspace, Discovery, Interaction, Install). Код вне функций и `Set-StrictMode` в этих файлах запрещены; переменные модуля - только в `EdtWorktree.psm1`. Файлы подключаются по маске, список в `.psm1` не хранится. Проверяет `Tests/Layout.Tests.ps1`.
+- Одна функция - один файл `src/EdtWorktree/{Public|Private/<Подсистема>}/<Имя>.ps1`; имя файла = имя функции. В `Public/` только экспортируемые функции (совпадают с `FunctionsToExport`); приватные - в `Private/<Подсистема>/` (Config, Git, Eclipse, Mcp, Process, Workspace, Discovery, Interaction, Install). Код вне функций и `Set-StrictMode` в этих файлах запрещены; переменные модуля - только в `EdtWorktree.psm1`. Файлы подключаются по маске, список в `.psm1` не хранится. Проверяет `Tests/Layout.Tests.ps1`.
 
 ## 7. Раскладка репозитория, shim и выпуск
 

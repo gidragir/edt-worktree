@@ -59,12 +59,7 @@
                 $newValue = $n
             }
             'portRange' {
-                [int]$from = 0
-                [int]$to = 0
-                if ($Value -notmatch '^(\d+)-(\d+)$' -or
-                    -not [int]::TryParse($Matches[1], [ref]$from) -or
-                    -not [int]::TryParse($Matches[2], [ref]$to) -or
-                    $from -lt 1024 -or $to -gt 65535 -or $from -gt $to) {
+                if (-not (ConvertFrom-EdtWtPortRange -PortRange $Value)) {
                     throw "Недопустимое значение '$Value' для $Key. Ожидается диапазон портов от-до (1024..65535, начало <= конец), например 32911-32999."
                 }
             }

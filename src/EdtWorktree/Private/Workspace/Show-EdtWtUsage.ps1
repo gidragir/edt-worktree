@@ -21,7 +21,8 @@ edt <подкоманда> [аргументы] [ключи]
          новые). Без диалога: -Extensions all|none|<имена>, -RefBranch <ветка>, -CfProject <путь>
   project ext <проект> [+имя] [-имя]    Рабочие расширения: без правок - список с отметками,
          с правками (+cfe_new -cfe_old) - без диалога.
-  project set <проект> -RefBranch <ветка> | -CfProject <путь>
+  project set <проект> -RefBranch <ветка> | -CfProject <путь> | -McpName <имя>
+         -McpName - имя MCP-сервера проекта для mcp sync (по умолчанию edt-<проект>).
   project remove <проект>               Убрать из конфига (файлы не удаляются).
 
 Работа:
@@ -29,6 +30,11 @@ edt <подкоманда> [аргументы] [ключи]
          Без аргументов берётся текущий каталог worktree. Ветка без слеша получает
          префикс git.branch_prefix (feature/), недостающий worktree создаётся.
          Ключи: -Refresh, -NoGui, -WhatIf, -Yes
+         -McpPort <порт|auto> - порт EDT-MCP области: хранится в её настройках и переживает
+         -Refresh; auto берёт свободный из mcp.port_range. Без ключа порт не трогается.
+         -Wait - вернуться, когда MCP отвечает и все проекты ready (-Timeout <сек>,
+         по умолчанию 600). Открытую область -Wait только ждёт; -Refresh -Wait закрывает
+         её IDE и пересобирает область.
 
   new    [проект] <ветка>               Создать git worktree ветки и вывести его путь; рабочую
          область и IDE не трогает. Файлы копируются из клона вместе с датами (edt open
@@ -49,6 +55,14 @@ edt <подкоманда> [аргументы] [ключи]
          Ключи: -WhatIf, -Yes
 
   status [проект]                       Что открыто и какими процессами занято.
+
+  mcp    [list] [проект]                Адреса MCP-серверов областей: порт, URL, состояние
+         (ready, loading, no-mcp, conflict, unknown, closed), worktree. Ключ: -Json
+
+  mcp    sync                           Записать адреса областей, чей worktree лежит в
+         каталоге, в его .mcp.json; прочие серверы и поля сохраняются. Отслеживаемый git
+         файл не меняется. Ключи: -Path <каталог>, -As <имя> (когда область одна),
+         -WhatIf, -Yes
 
   update [проекты]                      Подтянуть ref_branch клона и пересобрать эталоны.
          Для запуска по расписанию: занятые и конфликтные проекты пропускаются,
@@ -71,6 +85,7 @@ edt <подкоманда> [аргументы] [ключи]
   config [show | path | set <ключ> <значение>]
          Показать настройки, путь к config.json, изменить один ключ
          (например edt config set edt.max_heap 16g; null сбрасывает значение).
+         mcp.port_range - порты для -McpPort auto (по умолчанию 32911-32999).
          edt.prefs_source - экспорт настроек EDT (.epf) или рабочая область-донор:
          настройки применяются к эталону и к каждой рабочей области ветки.
   self-update                           Обновить модуль способом, подходящим виду установки
@@ -87,6 +102,8 @@ edt <подкоманда> [аргументы] [ключи]
   edt project ext my-project +cfe_ad -cfe_old
   edt open my-project TASK-123
   edt open -NoGui                       открыть текущий worktree без IDE
+  edt open -McpPort auto -Wait          свой порт MCP и ожидание готовности
+  edt mcp sync -As 1c-mcp-edt           адрес MCP области - в .mcp.json каталога
   edt new my-project TASK-123           только worktree, без области и IDE
   edt warmup my-project
   edt add cfe_esf
