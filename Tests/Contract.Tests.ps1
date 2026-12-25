@@ -30,6 +30,7 @@ BeforeAll {
         'Uninstall-EdtWorktree'
         'Test-EdtEnvironment'
         'Get-EdtMcpEndpoint'
+        'Sync-EdtMcpConfig'
     )
 }
 

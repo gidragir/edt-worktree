@@ -1144,3 +1144,195 @@ Describe 'Get-EdtMcpEndpoint' {
         @(Get-EdtMcpEndpoint 6>$null).Count | Should -Be 0
     }
 }
+
+Describe 'Sync-EdtMcpConfig' {
+    BeforeAll {
+        $cfg = @{
+            version  = 3
+            projects = @{ retail = @{ ref_branch = 'main' }; amadeo = @{ ref_branch = 'main'; mcp_name = 'edt-ama' } }
+        }
+        [IO.File]::WriteAllText($env:EDT_CONFIG_PATH, ($cfg | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+
+        function Get-TestEndpoint([string]$Project, [string]$Worktree, [string]$CodePath, [int]$Port) {
+            [pscustomobject]@{ Project = $Project; Worktree = $Worktree; CodePath = $CodePath; Url = "http://localhost:$Port/mcp" }
+        }
+        function Write-TestMcp([string]$Text) { [IO.File]::WriteAllText($script:McpFile, $Text, [Text.UTF8Encoding]::new($false)) }
+        function Read-TestMcp { Get-Content -LiteralPath $script:McpFile -Raw | ConvertFrom-Json }
+    }
+
+    AfterAll {
+        Remove-Item -LiteralPath $env:EDT_CONFIG_PATH -Force -ErrorAction SilentlyContinue
+    }
+
+    BeforeEach {
+        $script:Dir = Join-Path $TestDrive ('sync ' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $script:Dir | Out-Null
+        $script:McpFile = Join-Path $script:Dir '.mcp.json'
+        $script:Endpoints = @(Get-TestEndpoint retail feature-a $script:Dir 32911)
+        Mock -ModuleName EdtWorktree Get-EdtMcpEndpoint { $script:Endpoints }
+    }
+
+    It 'меняет только url своих серверов; чужие серверы, поля и ключи сохраняются' {
+        Write-TestMcp (@'
+{
+  "$schema": "x",
+  "mcpServers": {
+    "jira": { "command": "jira", "args": [ "one" ], "env": {} },
+    "edt-retail": { "type": "sse", "url": "http://localhost:1/mcp", "headers": { "X-Имя": "значение" } }
+  }
+}
+'@)
+        Sync-EdtMcpConfig -Path $script:Dir 6>$null
+        $text = Get-Content -LiteralPath $script:McpFile -Raw
+        $json = $text | ConvertFrom-Json
+        $json.'$schema' | Should -Be 'x'
+        $json.mcpServers.'edt-retail'.url | Should -Be 'http://localhost:32911/mcp'
+        $json.mcpServers.'edt-retail'.type | Should -Be 'sse'
+        $json.mcpServers.'edt-retail'.headers.'X-Имя' | Should -Be 'значение'
+        $json.mcpServers.jira.command | Should -Be 'jira'
+        $text | Should -Match '"args": \[\s*"one"\s*\]'
+        @($json.mcpServers.PSObject.Properties.Name) | Should -Be @('jira', 'edt-retail')
+    }
+
+    It 'создаёт файл без BOM и без временных остатков; имя - mcp_name, иначе edt- и имя проекта' {
+        $script:Endpoints = @(
+            Get-TestEndpoint retail feature-a (Join-Path $script:Dir 'retail') 32911
+            Get-TestEndpoint amadeo feature-a (Join-Path $script:Dir 'amadeo') 32912
+        )
+        Sync-EdtMcpConfig -Path $script:Dir 6>$null
+        $json = Read-TestMcp
+        @($json.mcpServers.PSObject.Properties.Name) | Should -Be @('edt-retail', 'edt-ama')
+        $json.mcpServers.'edt-ama'.type | Should -Be 'http'
+        $json.mcpServers.'edt-ama'.url | Should -Be 'http://localhost:32912/mcp'
+        [IO.File]::ReadAllBytes($script:McpFile)[0] | Should -Be ([byte][char]'{')
+        @(Get-ChildItem -LiteralPath $script:Dir -Force).Name | Should -Be @('.mcp.json')
+    }
+
+    It 'добавляет mcpServers в файл без этого ключа' {
+        Write-TestMcp '{ "other": 1 }'
+        Sync-EdtMcpConfig -Path $script:Dir 6>$null
+        (Read-TestMcp).other | Should -Be 1
+        (Read-TestMcp).mcpServers.'edt-retail'.url | Should -Be 'http://localhost:32911/mcp'
+    }
+
+    It 'берёт только области, чей worktree равен каталогу или лежит в нём' {
+        $script:Endpoints = @(
+            Get-TestEndpoint retail same ($script:Dir.ToUpper()) 32911
+            Get-TestEndpoint amadeo sibling "$($script:Dir)2" 32912
+            Get-TestEndpoint other nocode '' 32913
+        )
+        Sync-EdtMcpConfig -Path "$($script:Dir)\" 6>$null
+        @((Read-TestMcp).mcpServers.PSObject.Properties.Name) | Should -Be @('edt-retail')
+    }
+
+    It 'относительный -Path и вызов без -Path считаются от текущего каталога PowerShell' {
+        Push-Location -LiteralPath $script:Dir
+        try {
+            Sync-EdtMcpConfig 6>$null
+            Test-Path -LiteralPath $script:McpFile | Should -BeTrue
+            Remove-Item -LiteralPath $script:McpFile
+            Sync-EdtMcpConfig -Path '.' 6>$null
+            Test-Path -LiteralPath $script:McpFile | Should -BeTrue
+        } finally { Pop-Location }
+    }
+
+    It 'нет подходящих областей - файл не создаётся' {
+        $script:Endpoints = @()
+        $out = Sync-EdtMcpConfig -Path $script:Dir 6>&1 | Out-String
+        $out | Should -Match ([regex]::Escape($script:Dir))
+        Test-Path -LiteralPath $script:McpFile | Should -BeFalse
+    }
+
+    It 'несуществующий каталог - ошибка' {
+        { Sync-EdtMcpConfig -Path (Join-Path $script:Dir 'нет') } | Should -Throw '*Каталог не найден*'
+    }
+
+    It 'файл под git - отказ, файл не меняется (на диске: <OnDisk>)' -TestCases @(
+        @{ OnDisk = $true }
+        @{ OnDisk = $false }
+    ) {
+        param($OnDisk)
+        $repo = (New-EdtWtTestRepo -Root $script:Dir -Name 'repo').RepoPath
+        $file = Join-Path $repo '.mcp.json'
+        [IO.File]::WriteAllText($file, '{"mcpServers":{}}', [Text.UTF8Encoding]::new($false))
+        $out = & git -C $repo add .mcp.json 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "git add: $out" }
+        if (-not $OnDisk) { Remove-Item -LiteralPath $file }
+        $script:Endpoints = @(Get-TestEndpoint retail feature-a $repo 32911)
+        { Sync-EdtMcpConfig -Path $repo 6>$null } | Should -Throw '*отслеживается git*'
+        if ($OnDisk) { [IO.File]::ReadAllText($file) | Should -Be '{"mcpServers":{}}' }
+        else { Test-Path -LiteralPath $file | Should -BeFalse }
+    }
+
+    It 'в git-репозитории неотслеживаемый .mcp.json записывается' {
+        $repo = (New-EdtWtTestRepo -Root $script:Dir -Name 'repo').RepoPath
+        $script:Endpoints = @(Get-TestEndpoint retail feature-a $repo 32911)
+        $out = @(Sync-EdtMcpConfig -Path $repo 6>$null)
+        $out.Count | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $repo '.mcp.json') | Should -BeTrue
+    }
+
+    It '-As задаёт имя, когда подходит ровно одна область' {
+        Sync-EdtMcpConfig -Path $script:Dir -As '1c-mcp-edt' 6>$null
+        @((Read-TestMcp).mcpServers.PSObject.Properties.Name) | Should -Be @('1c-mcp-edt')
+    }
+
+    It '-As - ошибка, когда областей <Count>; файл не трогается' -TestCases @(
+        @{ Count = 0 }
+        @{ Count = 2 }
+    ) {
+        param($Count)
+        $script:Endpoints = @(for ($i = 0; $i -lt $Count; $i++) { Get-TestEndpoint retail "w$i" (Join-Path $script:Dir "w$i") (32911 + $i) })
+        Write-TestMcp '{}'
+        { Sync-EdtMcpConfig -Path $script:Dir -As '1c-mcp-edt' 6>$null } | Should -Throw "*-As*найдено: $Count*"
+        [IO.File]::ReadAllText($script:McpFile) | Should -Be '{}'
+    }
+
+    It 'без -As две области с одним именем сервера - ошибка с их именами, ничего не пишется' {
+        $script:Endpoints = @(
+            Get-TestEndpoint retail feature-a (Join-Path $script:Dir 'a') 32911
+            Get-TestEndpoint amadeo feature-c (Join-Path $script:Dir 'c') 32913
+            Get-TestEndpoint retail feature-b (Join-Path $script:Dir 'b') 32912
+        )
+        { Sync-EdtMcpConfig -Path $script:Dir 6>$null } | Should -Throw '*edt-retail*retail\feature-a, retail\feature-b*'
+        Test-Path -LiteralPath $script:McpFile | Should -BeFalse
+    }
+
+    It 'повреждённый файл (<Name>) - ошибка, файл не трогается' -TestCases @(
+        @{ Name = 'не JSON'; Text = '{ not json' }
+        @{ Name = 'пустой'; Text = '' }
+        @{ Name = 'пробелы'; Text = "  `n " }
+        @{ Name = 'массив в корне'; Text = '[{"a":1}]' }
+        @{ Name = 'строка в корне'; Text = '"abc"' }
+        @{ Name = 'null в корне'; Text = 'null' }
+        @{ Name = 'mcpServers - массив'; Text = '{"mcpServers":[]}' }
+        @{ Name = 'mcpServers - null'; Text = '{"mcpServers":null}' }
+        @{ Name = 'свой сервер - не объект'; Text = '{"mcpServers":{"edt-retail":"x"}}' }
+    ) {
+        param($Text)
+        Write-TestMcp $Text
+        { Sync-EdtMcpConfig -Path $script:Dir 6>$null } | Should -Throw '*повреждён*'
+        [IO.File]::ReadAllText($script:McpFile) | Should -BeExactly $Text
+    }
+
+    It 'вложенность глубже предела JSON не обрезается: ошибка, файл не трогается' {
+        $text = '{"deep":' + ('{"a":' * 110) + '1' + ('}' * 110) + '}'
+        Write-TestMcp $text
+        { Sync-EdtMcpConfig -Path $script:Dir 3>$null 6>$null } | Should -Throw
+        [IO.File]::ReadAllText($script:McpFile) | Should -BeExactly $text
+    }
+
+    It 'строки с датами не переписываются' -Skip:(-not (Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) {
+        Write-TestMcp '{"since":"2025-01-02T03:04:05+03:00"}'
+        Sync-EdtMcpConfig -Path $script:Dir 6>$null
+        Get-Content -LiteralPath $script:McpFile -Raw | Should -Match ([regex]::Escape('"2025-01-02T03:04:05+03:00"'))
+    }
+
+    It '-WhatIf не создаёт и не меняет файл' {
+        Sync-EdtMcpConfig -Path $script:Dir -WhatIf 6>$null
+        Test-Path -LiteralPath $script:McpFile | Should -BeFalse
+        Write-TestMcp '{}'
+        Sync-EdtMcpConfig -Path $script:Dir -WhatIf 6>$null
+        [IO.File]::ReadAllText($script:McpFile) | Should -Be '{}'
+    }
+}
