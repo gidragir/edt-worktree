@@ -130,9 +130,9 @@ edt open $project $branch
 ```
 
 ## Создать только worktree
-Быстро, копией файлов клона с датами (офлайн-устойчиво при недоступном remote); с `-NoGui` или `-NoOpen` область и IDE не трогает, печатает путь
+Быстро, копией файлов клона с датами (офлайн-устойчиво при недоступном remote); область и IDE не трогает, печатает путь worktree
 ```snippet-template
-edt new $project $branch -NoGui
+edt new $project $branch
 ```
 
 ## Новая ветка от указанной
